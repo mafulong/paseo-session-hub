@@ -1,6 +1,7 @@
 import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { FavoritePill } from "./client/favorite-pill";
+import { ForkPill } from "./client/fork-pill";
 import { useHubSync } from "./client/favorites";
 import { HubScreen } from "./client/hub-screen";
 import { TemplatePill } from "./client/template-pill";
@@ -22,6 +23,7 @@ export default function contribute(client: PluginClientContext) {
   const stopScreen = client.addScreen({ id: "hub", title: "会话收藏与搜索", Component: HubScreen });
   const stopHeader = client.addSidebarHeaderItem({ id: "hub", title: "收藏与搜索", Component: HubSidebarItem });
   const stopPill = client.addComposerPillItem({ id: "favorite", title: "会话收藏", Component: FavoritePill });
+  const stopForkPill = client.addComposerPillItem({ id: "fork", title: "Fork 会话", Component: ForkPill });
   const stopTemplatesScreen = client.addScreen({ id: "templates", title: "常见文案", Component: TemplatesScreen });
   const stopTemplatePill = client.addComposerPillItem({ id: "templates", title: "常见文案", Component: TemplatePill });
   const stopTemplatesAction = client.addAction({
@@ -57,6 +59,7 @@ export default function contribute(client: PluginClientContext) {
     stopTemplatesAction();
     stopTemplatePill();
     stopTemplatesScreen();
+    stopForkPill();
     stopPill();
     stopHeader();
     stopScreen();

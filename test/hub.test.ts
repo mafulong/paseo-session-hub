@@ -2,10 +2,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { gunzipSync } from "node:zlib";
 import { SessionHub, type AgentSnapshotLike, type PaseoLike } from "../server/hub";
 import type { RawTimelineEntry, TimelinePage } from "../server/core";
 
 const DAY_MS = 86400000;
+
+function shardFile(dir: string, id: string): string {
+  return path.join(dir, "agents", encodeURIComponent(id).replace(/\./g, "%2E") + ".json.gz");
+}
 // Every message without an explicit timestamp is 10 days old, so default (3 day) and 7 day windows
 // exclude it while a 30 day window includes it.
 const OLD_BASE_MS = Date.now() - 10 * DAY_MS;
@@ -162,7 +167,7 @@ async function main(): Promise<void> {
   try {
     const host = new FakeHost();
     const timelineA = host.addAgent("agent-a", "部署 Nginx 服务", [
-      { role: "user", text: "帮我部署这个服务到生产环境" },
+      { role: "user", text: "帮我部署这个服务到生产环境，涉及 deploy/nginx.conf 和 src/app.ts" },
       { role: "assistant", text: "好的，先检查 Kubernetes 配置和 deployment 文件。" },
       { role: "user", text: "记得备份数据库" },
       { role: "assistant", text: "数据库备份脚本已生成，包含 mysqldump 命令" },
@@ -170,7 +175,7 @@ async function main(): Promise<void> {
       { role: "user", text: "共享关键词 sharedword 用于多项目过滤" },
     ]);
     host.addAgent("agent-b", "学习 Rust", [
-      { role: "user", text: "解释一下所有权" },
+      { role: "user", text: "解释一下所有权（参考 notes.md）" },
       { role: "assistant", text: "所有权是 Rust 的核心概念。" },
       { role: "user", text: "另一个 sharedword 仅用于过滤测试" },
     ]);
@@ -183,6 +188,27 @@ async function main(): Promise<void> {
     assert.equal(out.totalAgents, 2);
     assert.equal(out.indexedAgents, 2);
     assert.equal(out.totalMessages, 9);
+
+    const forkSource = hub.forkSource("agent-a");
+    assert.ok(forkSource);
+    assert.equal(forkSource!.title, "部署 Nginx 服务");
+    assert.equal(forkSource!.cwd, "/work/agent-a");
+    assert.equal(forkSource!.workspaceId, "wks-agent-a");
+    assert.equal(forkSource!.messages.length, 6);
+    assert.equal(forkSource!.messages[0]!.role, "user");
+    assert.ok(forkSource!.messages[0]!.text.includes("nginx.conf"));
+    assert.equal(hub.forkSource("missing-agent"), null);
+
+    // The index is stored as one gzipped shard per session under agents/.
+    await hub.flush();
+    assert.equal(fs.existsSync(shardFile(dir, "agent-a")), true);
+    assert.equal(fs.existsSync(shardFile(dir, "agent-b")), true);
+    assert.equal(fs.existsSync(path.join(dir, "index.json")), false);
+    const agentAShardText = gunzipSync(fs.readFileSync(shardFile(dir, "agent-a"))).toString("utf8");
+    assert.ok(agentAShardText.includes("帮我部署这个服务"));
+    const agentAShardJson = JSON.parse(agentAShardText) as { version: number; agent: { id: string } };
+    assert.equal(agentAShardJson.version, 2);
+    assert.equal(agentAShardJson.agent.id, "agent-a");
 
     // Default search window is 3 days; every message is 10 days old, so nothing matches yet.
     assert.equal(hub.search({ query: "数据库" }).totalSessions, 0);
@@ -229,6 +255,25 @@ async function main(): Promise<void> {
     assert.equal(projects.find((project) => project.key === "pk-agent-a")!.sessionCount, 1);
     assert.ok(projects.find((project) => project.key === "pk-agent-a")!.lastActiveAt! > projects.find((project) => project.key === "pk-agent-b")!.lastActiveAt!);
 
+    // Directory and file type filters plus facets
+    assert.deepEqual(hub.listSessions({ days: null }).sessions.find((item) => item.agentId === "agent-a")!.fileTypes, ["conf", "ts"]);
+    assert.deepEqual(hub.listSessions({ days: null }).sessions.find((item) => item.agentId === "agent-b")!.fileTypes, ["md"]);
+    assert.deepEqual(hub.search({ query: "sharedword", days: null, fileTypes: ["md"] }).sessions.map((s) => s.agentId), ["agent-b"]);
+    assert.deepEqual(hub.search({ query: "sharedword", days: null, fileTypes: ["ts", "md"] }).sessions.map((s) => s.agentId).sort(), ["agent-a", "agent-b"]);
+    assert.deepEqual(hub.search({ query: "sharedword", days: null, directories: ["/work/agent-a"] }).sessions.map((s) => s.agentId), ["agent-a"]);
+    assert.equal(hub.search({ query: "sharedword", days: null, directories: ["/work/none"] }).totalSessions, 0);
+    assert.deepEqual(hub.search({ query: "sharedword", days: 30, directories: ["/work/agent-b"], fileTypes: ["md"] }).sessions.map((s) => s.agentId), ["agent-b"]);
+    assert.equal(hub.search({ query: "sharedword", days: 7, directories: ["/work/agent-b"], fileTypes: ["md"] }).totalSessions, 0);
+    assert.deepEqual(hub.listSessions({ days: null, directories: ["/work/agent-b"] }).sessions.map((s) => s.agentId), ["agent-b"]);
+    assert.deepEqual(hub.listSessions({ days: null, fileTypes: ["conf"] }).sessions.map((s) => s.agentId), ["agent-a"]);
+    assert.equal(hub.listSessions({ days: 7, fileTypes: ["ts"] }).totalSessions, 0);
+    const facets = hub.facets();
+    assert.deepEqual(facets.directories.map((d) => d.key).sort(), ["/work/agent-a", "/work/agent-b"]);
+    assert.ok(facets.directories.every((d) => d.sessionCount === 1));
+    assert.equal(facets.directories.find((d) => d.key === "/work/agent-a")!.label, "/work/agent-a");
+    assert.deepEqual(facets.fileTypes.map((t) => t.type).sort(), ["conf", "md", "ts"]);
+    assert.equal(facets.fileTypes.find((t) => t.type === "ts")!.sessionCount, 1);
+
     // Favorites and note search
     const saved = await hub.setFavorite("agent-a", "上线部署方案");
     assert.equal(saved.note, "上线部署方案");
@@ -244,11 +289,19 @@ async function main(): Promise<void> {
 
     // Incremental update with a recent message: only the new message is added, and the session
     // now falls inside the default 3 day window for all of its messages.
+    const agentBBytesBefore = fs.readFileSync(shardFile(dir, "agent-b"));
+    const agentBBefore = fs.statSync(shardFile(dir, "agent-b"));
+    await new Promise((resolve) => setTimeout(resolve, 25));
     const oneHourAgo = new Date(Date.now() - 3600000).toISOString();
     timelineA.append("assistant", "这是增量追加的消息，含有关键词 zonkify", oneHourAgo);
     host.touch("agent-a", new Date().toISOString());
     out = await syncAll(host, hub);
     assert.equal(out.totalMessages, 10);
+    await hub.flush();
+    // Only the changed session's shard is rewritten; the untouched shard keeps its bytes and mtime.
+    assert.equal(fs.statSync(shardFile(dir, "agent-b")).mtimeMs, agentBBefore.mtimeMs);
+    assert.deepEqual(fs.readFileSync(shardFile(dir, "agent-b")), agentBBytesBefore);
+    assert.ok(gunzipSync(fs.readFileSync(shardFile(dir, "agent-a"))).toString("utf8").includes("zonkify"));
     assert.equal(hub.search({ query: "zonkify" }).totalSessions, 1);
     assert.equal(hub.search({ query: "数据库" }).totalSessions, 1);
     // The 10 day old agent-b session stays outside the default window until it is widened.
@@ -339,6 +392,8 @@ async function main(): Promise<void> {
     // Removed agents disappear from search; favorites for removed agents stay readable
     host.removeAgent("agent-c");
     await syncAll(host, reloaded);
+    await reloaded.flush();
+    assert.equal(fs.existsSync(shardFile(dir, "agent-c")), false);
     assert.equal(reloaded.search({ query: "onlyafterreset", days: null }).totalSessions, 0);
     assert.equal(reloaded.projects().some((project) => project.key === "pk-agent-c"), false);
     await reloaded.setFavorite("agent-c", "已删除会话的备注");
@@ -376,6 +431,56 @@ async function main(): Promise<void> {
     const emptyTemplateHub = new SessionHub({ dataDir: dir, pageSize: 2, maxPagesPerCall: 2 });
     assert.equal(emptyTemplateHub.listTemplates().length, 0);
     await emptyTemplateHub.close();
+
+    // Legacy single-file index.json is loaded and migrated to shards, then removed.
+    const legacyDir = path.join(dir, "legacy-home");
+    fs.mkdirSync(legacyDir, { recursive: true });
+    const nowIso = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(legacyDir, "index.json"),
+      JSON.stringify({
+        version: 1,
+        savedAt: nowIso,
+        agents: {
+          "legacy-1": {
+            id: "legacy-1",
+            title: "旧索引会话",
+            cwd: "/work/legacy",
+            projectKey: "pk-legacy",
+            projectName: "legacy",
+            workspaceId: null,
+            provider: "claude",
+            status: "idle",
+            archivedAt: null,
+            updatedAt: nowIso,
+            createdAt: nowIso,
+            lastUserMessageAt: nowIso,
+            epoch: "e1",
+            maxSeq: 1,
+            fullyIndexed: true,
+            olderCursor: null,
+            syncedUpdatedAt: nowIso,
+            syncedArchivedAt: null,
+            lastError: null,
+            retryAfter: null,
+            messages: [{ seq: 1, role: "user", text: "legacyword 来自旧版 index.json", ts: nowIso }],
+          },
+        },
+      }),
+    );
+    const legacyHub = new SessionHub({ dataDir: legacyDir, pageSize: 2, maxPagesPerCall: 2 });
+    const legacySearch = legacyHub.search({ query: "legacyword", days: null });
+    assert.equal(legacySearch.totalSessions, 1);
+    assert.equal(legacySearch.sessions[0]!.agentId, "legacy-1");
+    assert.ok(legacySearch.sessions[0]!.fileTypes.includes("json"));
+    await legacyHub.flush();
+    assert.equal(fs.existsSync(shardFile(legacyDir, "legacy-1")), true);
+    assert.equal(fs.existsSync(path.join(legacyDir, "index.json")), false);
+    await legacyHub.close();
+    const legacyReloaded = new SessionHub({ dataDir: legacyDir, pageSize: 2, maxPagesPerCall: 2 });
+    assert.equal(legacyReloaded.search({ query: "legacyword", days: null }).totalSessions, 1);
+    assert.equal(legacyReloaded.listTemplates().some((t) => t.title === "代码 Review"), true);
+    await legacyReloaded.close();
     console.log("hub tests passed");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

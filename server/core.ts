@@ -69,6 +69,7 @@ export interface SearchSessionHit {
   status: string | null;
   archived: boolean;
   updatedAt: string | null;
+  fileTypes: string[];
   favorited: boolean;
   note: string;
   matchCount: number;
@@ -81,8 +82,10 @@ export interface SearchDocInput {
   title: string;
   fallbackTitle: string;
   cwd: string | null;
+  directory: string | null;
   projectKey: string | null;
   projectName: string | null;
+  fileTypes: string[];
   /** Latest message time of the session, falling back to lastUserMessageAt and updatedAt. */
   activityAt: string | null;
   provider: string | null;
@@ -99,6 +102,102 @@ export const DAY_MS = 86400000;
 
 export function emptyCursor(): CursorState {
   return { epoch: null, maxSeq: 0, fullyIndexed: false, olderCursor: null };
+}
+
+const KNOWN_FILE_EXTENSIONS: ReadonlySet<string> = new Set([
+  "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "json", "jsonc", "json5",
+  "md", "mdx", "txt", "rst", "adoc", "vue", "svelte", "astro",
+  "py", "pyi", "rb", "go", "rs", "java", "kt", "kts", "scala", "sc", "groovy", "gradle",
+  "swift", "m", "mm", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "fs", "php", "dart", "lua",
+  "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "sql", "graphql", "gql", "proto", "prisma",
+  "yaml", "yml", "toml", "ini", "cfg", "conf", "env", "properties", "xml", "plist",
+  "html", "htm", "xhtml", "css", "scss", "sass", "less", "styl",
+  "csv", "tsv", "log", "lock", "diff", "patch",
+  "svg", "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "avif", "pdf",
+  "zip", "tar", "gz", "tgz", "bz2", "xz", "rar", "7z",
+  "mp3", "wav", "flac", "ogg", "mp4", "mov", "webm", "avi", "mkv",
+  "ttf", "otf", "woff", "woff2", "eot",
+  "r", "jl", "ex", "exs", "erl", "hrl", "hs", "clj", "cljs", "cljc", "edn",
+  "tf", "tfvars", "hcl", "nix", "zig", "nim", "v",
+]);
+
+/**
+ * Extracts likely file extensions from message text (for example "src/app.ts" gives "ts").
+ * URLs are ignored so domains and remote links do not create false types. Case-insensitive.
+ */
+export function extractFileTypes(text: string): string[] {
+  if (!text) return [];
+  const cleaned = text.replace(/https?:\/\/[^\s)"']+/g, " ");
+  const re = /\.([A-Za-z][A-Za-z0-9]{0,7})(?![A-Za-z0-9_])/g;
+  const found = new Set<string>();
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(cleaned)) !== null) {
+    const ext = match[1]!.toLowerCase();
+    if (KNOWN_FILE_EXTENSIONS.has(ext)) found.add(ext);
+  }
+  return Array.from(found).sort();
+}
+
+export function collectFileTypes(messages: ReadonlyArray<{ text: string }>): string[] {
+  const found = new Set<string>();
+  for (const message of messages) {
+    for (const type of extractFileTypes(message.text)) found.add(type);
+  }
+  return Array.from(found).sort();
+}
+
+export const MAX_FORK_CONTEXT_CHARS = 60000;
+
+/**
+ * Builds the chat_history text attachment Paseo uses for forked sessions. Earlier messages that
+ * do not fit the budget are dropped and replaced by a marker, keeping the latest context.
+ */
+export function buildForkTranscript(
+  title: string,
+  cwd: string | null,
+  messages: ReadonlyArray<{ role: MessageRole; text: string }>,
+  maxChars: number = MAX_FORK_CONTEXT_CHARS,
+): string {
+  const header = ["Chat history from a previous Paseo session."];
+  const cleanTitle = collapseWhitespace(title).slice(0, 200);
+  if (cleanTitle) header.push("Source session: " + cleanTitle);
+  if (cwd) header.push("Source directory: " + cwd);
+  const prefix = "<chat-history-summary>\n" + header.join("\n") + "\n\n";
+  const suffix = "\n</chat-history-summary>";
+  const budget = Math.max(500, maxChars - prefix.length - suffix.length);
+  const entries = messages
+    .map((message) => ({
+      text: (message.role === "user" ? "User: " : "Assistant: ") + collapseWhitespace(message.text),
+    }))
+    .filter((entry) => entry.text.length > 7);
+  if (entries.length === 0) return prefix + "No chat history to display." + suffix;
+
+  const omittedMarker = "[Earlier messages omitted]\n";
+  const totalLength = entries.reduce((total, entry) => total + entry.text.length + 1, -1);
+  let body: string;
+  if (totalLength <= budget) {
+    body = entries.map((entry) => entry.text).join("\n");
+  } else {
+    const selected: string[] = [];
+    let remaining = budget - omittedMarker.length;
+    for (let index = entries.length - 1; index >= 0; index--) {
+      const text = entries[index]!.text;
+      const size = text.length + (selected.length > 0 ? 1 : 0);
+      if (size > remaining) {
+        if (selected.length === 0 && remaining > 80) {
+          const truncatedMarker = "\n[Message truncated]\n";
+          const available = remaining - truncatedMarker.length;
+          const head = Math.ceil(available / 2);
+          selected.push(text.slice(0, head) + truncatedMarker + text.slice(-(available - head)));
+        }
+        break;
+      }
+      selected.push(text);
+      remaining -= size;
+    }
+    body = omittedMarker + selected.reverse().join("\n");
+  }
+  return prefix + body + suffix;
 }
 
 export function projectNameFromCwd(cwd: string | null | undefined): string {
@@ -335,18 +434,29 @@ function compareTimeDesc(a: string | null, b: string | null): number {
 export function searchDocs(
   docs: SearchDocInput[],
   query: string,
-  options: { favoritesOnly?: boolean; limit?: number; sinceMs?: number | null; projectKeys?: string[] | null } = {},
+  options: {
+    favoritesOnly?: boolean;
+    limit?: number;
+    sinceMs?: number | null;
+    projectKeys?: string[] | null;
+    directories?: string[] | null;
+    fileTypes?: string[] | null;
+  } = {},
 ): { terms: string[]; hits: SearchSessionHit[]; totalSessions: number } {
   const terms = splitTerms(query);
   if (terms.length === 0) return { terms, hits: [], totalSessions: 0 };
   const limit = options.limit ?? 50;
   const sinceMs = typeof options.sinceMs === "number" ? options.sinceMs : null;
   const projectKeys = options.projectKeys && options.projectKeys.length > 0 ? options.projectKeys : null;
+  const directories = options.directories && options.directories.length > 0 ? options.directories : null;
+  const fileTypes = options.fileTypes && options.fileTypes.length > 0 ? options.fileTypes : null;
   const scored: Array<{ score: number; hit: SearchSessionHit }> = [];
 
   for (const doc of docs) {
     if (options.favoritesOnly && !doc.favorited) continue;
     if (projectKeys && (!doc.projectKey || !projectKeys.includes(doc.projectKey))) continue;
+    if (directories && (!doc.directory || !directories.includes(doc.directory))) continue;
+    if (fileTypes && !doc.fileTypes.some((type) => fileTypes.includes(type))) continue;
     if (sinceMs !== null) {
       const activity = doc.activityAt ? Date.parse(doc.activityAt) : NaN;
       if (!Number.isFinite(activity) || activity < sinceMs) continue;
@@ -417,6 +527,7 @@ export function searchDocs(
         status: doc.status,
         archived: doc.archived,
         updatedAt: doc.updatedAt,
+        fileTypes: doc.fileTypes.slice(0, 24),
         favorited: doc.favorited,
         note: doc.note,
         matchCount,

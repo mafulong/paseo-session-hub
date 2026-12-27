@@ -1,7 +1,7 @@
 {
   "name": "paseo-session-hub",
-  "version": "1.2.0",
-  "description": "Paseo plugin: bookmark sessions with notes and full-text search with time and project filters",
+  "version": "1.4.0",
+  "description": "Paseo plugin: bookmarks, full-text search with time/project/directory/file-type filters, prompt snippets, and context forks",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
@@ -21,7 +21,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsc test/core.test.ts test/hub.test.ts --outDir .test-dist --module commonjs --target es2022 --moduleResolution node --esModuleInterop --skipLibCheck --strict && node .test-dist/test/core.test.js && node .test-dist/test/hub.test.js"
+    "test": "tsc test/core.test.ts test/hub.test.ts test/fork.test.ts --outDir .test-dist --module commonjs --target es2022 --moduleResolution node --esModuleInterop --skipLibCheck --strict && node .test-dist/test/core.test.js && node .test-dist/test/hub.test.js && node .test-dist/test/fork.test.js"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.22.4",

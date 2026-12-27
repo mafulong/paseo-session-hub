@@ -11,8 +11,11 @@
 - **全文搜索**：搜索范围包括会话标题、备注、所有用户消息与助手消息正文；多个关键词用空格分隔为 AND；不区分大小写；中文无需分词即可匹配。
 - **时间筛选**：1 天 / 3 天 / 7 天 / 30 天 / 全部，**默认最近 3 天**，按会话最新一条消息时间判断（空搜索的会话列表与关键词搜索共用同一筛选）。
 - **项目筛选**：按 Paseo 项目（project）筛选，支持**单个或多选**，默认「全部项目」。
+- **目录筛选**：按会话的实际工作目录（cwd）支持单个或多选，默认「全部」；列表中的家目录会缩写为 `~`。
+- **文件类型筛选**：从会话消息正文中识别提到的文件扩展名（如 `.ts`、`.json`、`.md`、`.py` 等常见代码/配置/文档/媒体类型），支持多选、任一命中；会话卡片与搜索结果显示类型徽标（最多 4 个，其余显示 `+N`）。这是基于消息文字的启发式识别（忽略 URL 与域名），不读取工作区实际文件，也不解析工具调用。
 - **收藏与备注**：在任意会话输入框上方点「收藏」胶囊即可收藏；再次点击可编辑备注或取消收藏；备注本身也参与搜索并高亮。
 - **常见文案**：维护一组常用提示词文案，在会话输入框上方点「文案」胶囊快速选择，插入当前输入框（不会自动发送）；支持自由新增、编辑、删除。
+- **会话 Fork**：输入框上方「Fork」胶囊（在收藏与文案之间）或空搜索列表 / 搜索结果卡片上「收藏」后面的 Fork 按钮，基于当前会话上下文在同一工作区创建新会话并尝试自动打开；沿用原 provider/模型/thinking，不继承原会话权限模式。
 - **空搜索浏览**：刚进入页面或搜索框为空时，直接按**最后一次 AI 回复时间倒序**展示会话列表（每张卡片显示消息数、标题、项目/provider/最后回复时间、备注和最后 AI 回复预览），同样支持时间、项目、仅看收藏筛选，并能直接打开会话、收藏或编辑备注。
 - **点击跳转**：搜索结果卡片、匹配片段或「打开会话」按钮都会跳到对应会话。
 - **本机运行、无外网请求**：索引与配置都保存在 daemon 主机的插件数据目录，不使用任何外部服务，也没有遥测。
@@ -83,6 +86,7 @@ paseo plugin install /绝对路径/paseo-session-hub
 | --- | --- | --- |
 | 侧边栏顶部「收藏与搜索」行 | 左侧边栏最上方（书签图标 + 文字） | 打开搜索与收藏页面 |
 | 「收藏 / 已收藏」胶囊 | 每个已打开会话的输入框上方 | 一键收藏；已收藏时点击打开备注弹层 |
+| 「Fork」胶囊 | 每个已打开会话的输入框上方（收藏与文案之间） | 基于当前会话上下文创建新会话并打开 |
 | 「文案」胶囊 | 每个已打开会话的输入框上方 | 打开常见文案列表并插入输入框 |
 | 命令面板 ⌘K / Ctrl+K | 输入「会话收藏」或「文案」 | 打开搜索页或文案管理页 |
 | 快捷键 `Mod+Alt+F`（macOS 为 ⌥⌘F） | 全局 | 打开搜索与收藏页面（可在 设置 → 快捷键 中修改） |
@@ -99,12 +103,15 @@ paseo plugin install /绝对路径/paseo-session-hub
   - 回退顺序：最新消息时间 → `lastUserMessageAt` → `updatedAt`。没有可用时间的会话在开启时间筛选时会被排除。
   - 时间过滤作用在**会话级**：会话在窗口内有活动即入选，入选后它所有的匹配消息片段都会展示（包括更早的消息）；只有标题或备注命中、但会话本身不在时间窗口内的会话**不会**出现。
 - **项目筛选**：列出所有有已索引会话的项目（来自 Paseo 的 `projectKey` / `projectName` 元数据；读不到时回退到 `cwd` 目录名）。默认「全部」表示不限制；点选一个或多个项目 chip 可单选/多选，再点一次取消选中；点「全部」清空选择。不同项目重名时 chip 会附带完整路径区分。
+- **目录筛选**：列出所有有已索引会话的 cwd（实际工作目录），家目录前缀显示为 `~`；多选任一命中，点「全部」清空。
+- **文件类型筛选**：列出索引中识别出的文件扩展名（按会话数降序、同数量按字母序），chip 显示为 `.ts`、`.json` 等；多选为任一类型命中，点「全部」清空。识别的扩展名来自固定白名单（`server/core.ts` 的 `KNOWN_FILE_EXTENSIONS`，约 120 种常见代码/配置/文档/媒体/数据格式），大小写不敏感；URL 会先被剔除，所以域名不会被当成扩展名。
+- **组合与重置**：时间、项目、目录、文件类型、仅看收藏、关键词全部可叠加（项目、目录、类型、收藏为 AND，同组多选为 OR，关键词各词为 AND）。任一筛选偏离默认值时顶部会出现「重置筛选」按钮，一键恢复「最近 3 天 + 全部项目/目录/类型 + 取消仅看收藏」。
 - **仅看收藏**：只看已收藏会话的匹配结果（与关键词、时间、项目同时生效）。
 - **结果信息**：顶部显示「找到 N 个会话 · 最近 3 天 · 全部项目 · 耗时 X ms」。最多返回 60 个会话，每个会话最多 3 条消息片段；片段关键词高亮；每条片段标出角色（你 / 助手）与相对时间。
 - **点击跳转**：点结果卡片标题区、任意匹配片段或「打开会话」按钮都会打开对应会话。
 - **空搜索时的会话列表**：搜索框为空时不搜索关键词，而是按「最后一次 AI 回复时间」倒序列出会话。每张卡片显示：已归档/已收藏标记、消息条数、标题、项目 · provider · 最后回复时间、备注（如有）、最后一条 AI 回复的预览（前 220 字，空白折叠）。卡片上可「打开会话」「收藏 / 取消收藏」，已收藏的会话还有「编辑备注」。
   - 排序时间 = 最新一条助手消息的时间；如果会话还没有助手回复，则回退到会话最新消息时间 / `lastUserMessageAt` / `updatedAt`（此时没有回复预览）。
-  - 时间（默认仍为最近 3 天）、项目、仅看收藏筛选都会作用在这个列表上；取消「仅看收藏」查看全部会话，勾选后只看收藏。
+  - 时间（默认仍为最近 3 天）、项目、目录、文件类型、仅看收藏筛选都会作用在这个列表上；取消「仅看收藏」查看全部会话，勾选后只看收藏。
 - **索引状态与刷新**：顶部显示「已索引 x/y 个会话 · N 条消息」，索引进行中显示剩余进度；点「刷新索引」会立刻触发一轮同步。
 - **空结果提示**：会提示当前的时间/项目/收藏筛选条件，方便放宽筛选。
 
@@ -116,7 +123,21 @@ paseo plugin install /绝对路径/paseo-session-hub
 - 备注是自由文本（上限 5000 字符，保存时去掉首尾空白）；搜索会匹配备注并高亮。
 - 收藏的会话即使之后从 daemon 被删除，仍保留在收藏列表里（标题使用收藏时的快照），可手动取消收藏。
 
-### 常见文案（Prompt 文案）
+### 会话 Fork
+
+- **触发**：会话输入框上方的「Fork」胶囊，或空搜索列表 / 搜索结果卡片上「收藏」后面的「Fork」按钮。
+- **行为**：
+  1. 用插件索引中该会话的标题、cwd 和用户/助手消息正文构造 `chat_history` 文本附件：`<chat-history-summary>\nChat history from a previous Paseo session.\nSource session: <标题>\nSource directory: <cwd>\n\nUser: ...\nAssistant: ...\n</chat-history-summary>`。超过 60,000 字符时从最新消息往前保留、开头加 `[Earlier messages omitted]`；第一条就超长时会在中间截断并标记 `[Message truncated]`。
+  2. 读取原会话当前快照，沿用其 provider、模型（`provider/model`）与 thinking 选项；**不继承**原会话的权限/审批模式（例如 bypass），新会话使用默认权限设置，避免自动放大权限。
+  3. 在原工作区调用 `workspaces.ref(workspaceId).agents.create` 创建新会话，标题为 `Fork · <原标题>`（最长 80 字符）；首条消息是附在该附件上的简短等待提示词（`FORK_WAIT_PROMPT`），让模型收到上下文、简短确认后等待你的下一条指令。原工作区不可用时会回退为用原 cwd 创建新工作区。
+  4. 成功后提示「已创建 Fork 会话：<标题>」并尝试自动打开：胶囊通过 `paseo://h/<host>/agent/<新会话ID>` 链接跳转，卡片通过页面导航直接打开；失败时可在侧边栏手动找到新会话。
+  5. 新会话会像普通会话一样在下一轮同步心跳进入索引。
+- **注意**：
+  - Fork 会在目标模型上**实际发起一轮对话**（等待确认提示词），消耗一次模型调用并产生一条助手回复。
+  - 上下文只来自插件的对话正文索引，不包含 reasoning、工具调用参数/输出和子代理内容；原会话尚未完成索引或已被删除时 Fork 会报错。
+  - 如果原会话处于 bypass 等免审批模式，Fork 出的新会话仍回到默认权限模式。
+
+## 常见文案（Prompt 文案）
 
 - 在任意已打开会话输入框上方点「文案」胶囊：弹出常见文案列表（标题 + 两行内容预览）。
 - 点选任意一条：将该文案插入当前会话输入框的光标位置（替换选中文本），聚焦输入框，关闭弹层，并提示「已插入文案：<标题>」。**只修改输入框草稿，不会自动发送消息。**
@@ -134,15 +155,19 @@ paseo plugin install /绝对路径/paseo-session-hub
 
 ```
 ~/.paseo/plugin-data/session-hub/        # 或 $PASEO_HOME/plugin-data/session-hub/
-├── index.json       # 可重建的会话索引缓存（元数据 + 消息正文）
+├── agents/                              # 按会话分片的索引缓存（每个会话一个 gzip JSON）
+│   └── <encodeURIComponent(agentId)>.json.gz
 ├── favorites.json   # 收藏与备注（用户数据）
 └── templates.json   # 常见文案（用户数据）
 ```
 
-- `index.json`：按会话保存标题、cwd、projectKey/projectName、provider、状态、归档时间、更新时间，以及消息数组（`seq`、`role`、`text`、`ts`）。它只是 Paseo 时间线的缓存，可以随时从 Paseo 重建。
+- `agents/<id>.json.gz`：每个会话独立一个 gzip 压缩分片，内容为 `{ "version": 2, "savedAt": "...", "agent": { ... } }`，`agent` 里保存标题、cwd、projectKey/projectName、provider、状态、归档时间、更新时间、同步游标（epoch/maxSeq/olderCursor 等）、文件类型列表，以及消息数组（`seq`、`role`、`text`、`ts`）。它只是 Paseo 时间线的缓存，可以随时从 Paseo 重建。
+- `fileTypes` 在加载时会从消息正文重新计算（升级白名单后旧缓存也能生效），不需要手动重建。
+- **只写变化的会话**：同步或元数据变化时只把对应会话标记为脏，写盘时仅重写这些会话的分片；未变化的分片不会被触碰（内容与 mtime 均不变）；会话被删除时对应分片会一起删除。写盘为异步 gzip（level 4）+ 临时文件 rename，600ms 防抖，多次改动合并到一次写入。
+- **旧版迁移**：如果旧版单文件 `index.json` 存在且 `agents/` 中还没有分片，启动时会同步读取旧索引并把所有会话标记为待写，写盘完成后删除旧 `index.json`；之后只使用分片。分片存在时不会再用旧文件。
 - `favorites.json`：`{ "version": 1, "favorites": { "<agentId>": { "note", "createdAt", "updatedAt", "titleSnapshot" } } }`。
 - `templates.json`：`{ "version": 1, "templates": [ { "id", "title", "text", "createdAt", "updatedAt" } ] }`。
-- 所有写入都走「临时文件 + rename」的原子替换；如果 `index.json` / `favorites.json` / `templates.json` 解析失败（非「文件不存在」错误），会先重命名为 `*.corrupt-<时间戳>` 保留现场，再按空数据启动（`templates.json` 会重新预置默认文案）。
+- 所有写入都走「临时文件 + rename」的原子替换（分片为二进制压缩写）；如果某个分片、旧 `index.json`、`favorites.json` 或 `templates.json` 解析失败（非「文件不存在」错误），会先重命名为 `*.corrupt-<时间戳>` 保留现场，再按空数据/空会话启动（`templates.json` 会重新预置默认文案）。
 
 ### 索引包含什么、不包含什么
 
@@ -174,7 +199,8 @@ paseo plugin install /绝对路径/paseo-session-hub
 - 索引常驻内存；每条消息在加载/入库时预计算小写文本用于子串匹配，搜索不再重复 `toLowerCase`。
 - 时间窗口与项目过滤在关键词匹配前先剪枝；只有命中会话的前 3 条消息会生成片段和高亮区间。
 - 基准（`npm test` 内置）：20,000 条消息 / 约 217 万字符，单次搜索约 3–5 ms。
-- 索引文件当前为单个 JSON，变更时整体序列化写盘（800ms 防抖）；针对个人使用规模（几百个会话）优化，不适合超大规模历史。
+- 写盘按会话分片增量进行（600ms 防抖、异步 gzip）；某个会话变化时会整体重写该会话分片，因此极端大的单会话每次变化仍有固定的压缩与写入成本（基准：2 万条消息的大分片重写约 33 ms）。
+- 存储基准（`test/hub` 同款逻辑的压测脚本）：1 个 20,000 条消息的大会话 + 5 个 200 条消息的小会话，共 21,005 条消息：首次全量同步 127 ms，首次写 6 个分片 37 ms（压缩后共约 307 KB），追加 5 条消息的增量同步 8 ms + 仅重写大会话分片 33 ms，重载全部索引 53 ms，搜索 6 ms。迁移实测：旧 `index.json` 58.6 KB → 4 个分片共约 25.7 KB（约省 56%）。
 
 ## 插件接口（RPC）
 
@@ -182,8 +208,10 @@ paseo plugin install /绝对路径/paseo-session-hub
 
 | RPC | 输入 | 输出 |
 | --- | --- | --- |
-| `hub.search` | `{ query, favoritesOnly?, limit?, days?, projects? }`，`days` 省略默认 3，`null` 表示不限时间 | `{ terms, totalSessions, tookMs, sessions }` |
-| `hub.sessions` | `{ favoritesOnly?, days?, projects?, limit? }`，按最后 AI 回复时间倒序返回会话摘要 | `{ totalSessions, tookMs, sessions: [{ agentId, title, cwd, project, provider, status, archived, updatedAt, lastReplyAt, lastReplyPreview, favorited, note, messageCount }] }` |
+| `hub.search` | `{ query, favoritesOnly?, limit?, days?, projects?, directories?, fileTypes? }`，`days` 省略默认 3，`null` 表示不限时间 | `{ terms, totalSessions, tookMs, sessions }`（每个 session 含 `fileTypes`） |
+| `hub.facets` | `{}` | `{ directories: [{ key, label, cwd, sessionCount, lastActiveAt }], fileTypes: [{ type, sessionCount, lastActiveAt }] }` |
+| `hub.fork` | `{ agentId }` | `{ agentId, title, workspaceId }`：基于该会话上下文创建新会话（工作区不可用时回退新建工作区，'workspaceId' 为 null） |
+| `hub.sessions` | `{ favoritesOnly?, days?, projects?, directories?, fileTypes?, limit? }`，按最后 AI 回复时间倒序返回会话摘要 | `{ totalSessions, tookMs, sessions: [{ agentId, title, cwd, project, provider, status, archived, updatedAt, lastReplyAt, lastReplyPreview, fileTypes, favorited, note, messageCount }] }` |
 | `hub.sync` | `{ budgetMs? }` | `{ pending, totalAgents, indexedAgents, totalMessages, changed }` |
 | `hub.status` | `{}` | `{ totalAgents, indexedAgents, totalMessages, pending, syncing, lastSyncAt }` |
 | `hub.projects` | `{}` | `{ projects: [{ key, name, cwd, sessionCount, lastActiveAt }] }` |
@@ -209,11 +237,13 @@ paseo-plugin/ (repo: paseo-session-hub)
 ├── index.server.ts            # 服务端入口：注册 RPC 与钩子
 ├── shared/contracts.ts        # 共享 Zod RPC 契约与类型
 ├── server/
-│   ├── core.ts                # 纯逻辑：时间线游标状态机、片段/高亮、搜索与过滤排序
-│   └── hub.ts                 # 索引与收藏/文案存储、增量同步、项目/时间过滤、持久化
+│   ├── core.ts                # 纯逻辑：时间线游标状态机、片段/高亮、搜索/过滤排序、文件类型识别、Fork 上下文构造
+│   ├── fork.ts                # 会话 Fork：构造 chat_history 附件并用 SDK 创建新会话
+│   └── hub.ts                 # 索引分片存储、增量同步、项目/目录/类型过滤、收藏与文案
 ├── client/
 │   ├── hub-screen.tsx         # 搜索 + 收藏页面
 │   ├── favorite-pill.tsx      # 输入框上方「收藏」胶囊与备注弹层
+│   ├── fork-pill.tsx          # 输入框上方「Fork」胶囊
 │   ├── favorites.ts           # 收藏查询/操作 hooks、索引同步心跳
 │   ├── template-pill.tsx      # 输入框上方「文案」胶囊与插入弹层
 │   ├── templates-screen.tsx   # 常见文案管理页面
@@ -221,7 +251,8 @@ paseo-plugin/ (repo: paseo-session-hub)
 │   └── format.ts              # 相对时间与高亮区间工具
 └── test/
     ├── core.test.ts           # 核心逻辑单测 + 性能基准
-    └── hub.test.ts            # 同步/搜索/计数/收藏/文案集成测试
+    ├── hub.test.ts            # 同步/搜索/筛选/分片存储/迁移/收藏/文案集成测试
+    └── fork.test.ts           # Fork 创建与回退/错误路径单测
 ```
 
 ## 开发与调试
@@ -250,7 +281,7 @@ paseo plugin ls                   # 确认状态 running
 - 不索引工具调用内容与 reasoning；搜索是子串匹配而非分词/模糊匹配，单字或很短的关键词可能命中很多无关内容。
 - 时间筛选是会话级筛选，不是逐条消息按时间过滤。
 - 「仅看收藏」与时间、项目筛选同时生效：空搜索 +「仅看收藏」只列出窗口内符合条件的收藏会话。
-- 索引文件为单个 JSON 整体重写，规模非常大时写盘成本会上升。
+- 文件类型过滤是基于消息正文的启发式识别：只识别白名单中的扩展名（非常见扩展名会被忽略），且工具调用内容不索引，因此只在工具调用参数/输出里出现过的文件名不会被统计；同时会误识别正文里恰好以白名单扩展名结尾的非文件文本（例如 `foo.score` 之类极少数情况）。
 - 窄屏 / 手机布局按 `layout.compact` 与横向滚动实现，并在 Web 端验证；尚未在真实 iOS / Android 客户端上逐一实测。
 - 桌面端 App 需要 ≥ 0.22.4（0.19.3 等旧版不会加载该插件）。
 - 使用本地目录安装时，插件清单的 `requirements.paseo` 会同时校验 daemon 与客户端版本。

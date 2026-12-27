@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import {
   applyOlderPage,
   applyTailPage,
+  buildForkTranscript,
   buildSnippet,
+  collectFileTypes,
   emptyCursor,
+  extractFileTypes,
   messageFromEntry,
   searchDocs,
   splitTerms,
@@ -128,6 +131,8 @@ assert.deepEqual(extracted, { seq: 3, role: "assistant", text: "hello", ts: "202
       title: "部署 Nginx",
       fallbackTitle: "",
       cwd: "/work/app",
+      directory: "/work/app",
+      fileTypes: ["ts", "json"],
       projectKey: "p-app",
       projectName: "app",
       activityAt: "2026-01-02T00:00:00.000Z",
@@ -148,6 +153,8 @@ assert.deepEqual(extracted, { seq: 3, role: "assistant", text: "hello", ts: "202
       title: "其他会话",
       fallbackTitle: "",
       cwd: "/work/other",
+      directory: "/work/other",
+      fileTypes: ["md"],
       projectKey: "p-other",
       projectName: "other",
       activityAt: "2026-01-03T00:00:00.000Z",
@@ -164,6 +171,8 @@ assert.deepEqual(extracted, { seq: 3, role: "assistant", text: "hello", ts: "202
       title: "跨字段匹配",
       fallbackTitle: "",
       cwd: null,
+      directory: null,
+      fileTypes: ["py"],
       projectKey: "p-cross",
       projectName: "cross",
       activityAt: null,
@@ -180,6 +189,8 @@ assert.deepEqual(extracted, { seq: 3, role: "assistant", text: "hello", ts: "202
       title: "只有 alpha",
       fallbackTitle: "",
       cwd: null,
+      directory: "/work/solo",
+      fileTypes: ["go"],
       projectKey: "p-solo",
       projectName: "solo",
       activityAt: null,
@@ -227,8 +238,54 @@ assert.deepEqual(extracted, { seq: 3, role: "assistant", text: "hello", ts: "202
   assert.equal(searchDocs(docs, "kubernetes", { projectKeys: ["p-app"] }).hits[0]!.project, "app");
   assert.deepEqual(searchDocs(docs, "alpha beta", { projectKeys: ["p-cross", "p-solo"] }).hits.map((h) => h.agentId), ["a3"]);
   assert.equal(searchDocs(docs, "kubernetes", { sinceMs: Date.parse("2026-01-03T00:00:00.000Z"), projectKeys: ["p-app"] }).totalSessions, 0);
+  // directory filter and file type filter (any selected type matches)
+  assert.deepEqual(searchDocs(docs, "kubernetes", { directories: ["/work/app"] }).hits.map((h) => h.agentId), ["a1"]);
+  assert.equal(searchDocs(docs, "kubernetes", { directories: ["/work/nope"] }).totalSessions, 0);
+  assert.deepEqual(searchDocs(docs, "kubernetes", { fileTypes: ["md"] }).hits.map((h) => h.agentId), ["a2"]);
+  assert.deepEqual(searchDocs(docs, "kubernetes", { fileTypes: ["ts", "md"] }).hits.map((h) => h.agentId).sort(), ["a1", "a2"]);
+  assert.deepEqual(searchDocs(docs, "alpha beta", { fileTypes: ["py"] }).hits.map((h) => h.agentId), ["a3"]);
+  assert.equal(searchDocs(docs, "kubernetes", { fileTypes: ["go"] }).totalSessions, 0);
+  assert.deepEqual(chinese.hits[0]!.fileTypes, ["ts", "json"]);
+  // combined filters: directory + type + time
+  assert.deepEqual(
+    searchDocs(docs, "kubernetes", { directories: ["/work/app"], fileTypes: ["ts"], sinceMs: Date.parse("2026-01-02T00:00:00.000Z") }).hits.map((h) => h.agentId),
+    ["a1"],
+  );
   // empty query
   assert.equal(searchDocs(docs, "   ").totalSessions, 0);
+}
+
+// buildForkTranscript
+{
+  const transcript = buildForkTranscript("我的会话", "/work/app", [
+    { role: "user", text: "第一条问题" },
+    { role: "assistant", text: "第二条回答" },
+  ]);
+  assert.ok(transcript.startsWith("<chat-history-summary>"));
+  assert.ok(transcript.endsWith("</chat-history-summary>"));
+  assert.ok(transcript.includes("Source session: 我的会话"));
+  assert.ok(transcript.includes("Source directory: /work/app"));
+  assert.ok(transcript.includes("User: 第一条问题"));
+  assert.ok(transcript.includes("Assistant: 第二条回答"));
+  assert.ok(buildForkTranscript("x", null, []).includes("No chat history to display."));
+  const many = Array.from({ length: 50 }, (_, i) => ({
+    role: (i % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+    text: "第" + i + "条 " + "内容".repeat(40),
+  }));
+  const truncated = buildForkTranscript("t", null, many, 2000);
+  assert.ok(truncated.includes("[Earlier messages omitted]"));
+  assert.ok(truncated.includes("第49条"));
+  assert.ok(!truncated.includes("第0条"));
+  assert.ok(truncated.length < 2300);
+}
+
+// extractFileTypes
+{
+  assert.deepEqual(extractFileTypes("修改 src/app.ts 和 README.md，参考 https://example.com/a.json"), ["md", "ts"]);
+  assert.deepEqual(extractFileTypes("配置在 config.YAML 与 .env，还有 Dockerfile"), ["env", "yaml"]);
+  assert.deepEqual(extractFileTypes("版本 1.2.3，示例 e.g. this，域名 example.com"), []);
+  assert.deepEqual(extractFileTypes("没有文件"), []);
+  assert.deepEqual(collectFileTypes([{ text: "a.vue" }, { text: "b.py" }, { text: "c.VUE" }]), ["py", "vue"]);
 }
 
 // search performance sanity on a larger corpus
@@ -243,7 +300,7 @@ assert.deepEqual(extracted, { seq: 3, role: "assistant", text: "hello", ts: "202
       totalChars += text.length;
       messages.push({ seq: i, role: (i % 2 === 0 ? "assistant" : "user") as "assistant" | "user", text, ts: null, lower: text.toLowerCase() });
     }
-    bigDocs.push({ agentId: "doc-" + d, title: "会话 " + d, fallbackTitle: "", cwd: "/w/" + d, projectKey: "pk-" + d, projectName: "proj-" + d, activityAt: new Date().toISOString(), provider: "claude", status: "idle", archived: false, updatedAt: null, note: "", favorited: d < 3, messages });
+    bigDocs.push({ agentId: "doc-" + d, title: "会话 " + d, fallbackTitle: "", cwd: "/w/" + d, directory: "/w/" + d, fileTypes: ["ts"], projectKey: "pk-" + d, projectName: "proj-" + d, activityAt: new Date().toISOString(), provider: "claude", status: "idle", archived: false, updatedAt: null, note: "", favorited: d < 3, messages });
   }
   const startedRare = Date.now();
   const rare = searchDocs(bigDocs, "zzzzmarker");

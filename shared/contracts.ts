@@ -23,6 +23,7 @@ export const hubSessionSchema = z.object({
   status: z.string().nullable(),
   archived: z.boolean(),
   updatedAt: z.string().nullable(),
+  fileTypes: z.array(z.string()),
   favorited: z.boolean(),
   note: z.string(),
   matchCount: z.number().int(),
@@ -53,6 +54,8 @@ export const hubSearchRpc = defineRpc({
     limit: z.number().int().min(1).max(100).optional(),
     days: z.number().int().min(1).max(3650).nullable().optional(),
     projects: z.array(z.string().max(500)).max(100).optional(),
+    directories: z.array(z.string().max(1000)).max(100).optional(),
+    fileTypes: z.array(z.string().max(20)).max(50).optional(),
   }),
   output: z.object({
     query: z.string(),
@@ -90,9 +93,33 @@ export const hubSessionSummarySchema = z.object({
   updatedAt: z.string().nullable(),
   lastReplyAt: z.string().nullable(),
   lastReplyPreview: z.string().nullable(),
+  fileTypes: z.array(z.string()),
   favorited: z.boolean(),
   note: z.string(),
   messageCount: z.number().int(),
+});
+
+export const hubFacetsRpc = defineRpc({
+  name: "hub.facets",
+  input: z.object({}),
+  output: z.object({
+    directories: z.array(
+      z.object({
+        key: z.string(),
+        label: z.string(),
+        cwd: z.string(),
+        sessionCount: z.number().int(),
+        lastActiveAt: z.string().nullable(),
+      }),
+    ),
+    fileTypes: z.array(
+      z.object({
+        type: z.string(),
+        sessionCount: z.number().int(),
+        lastActiveAt: z.string().nullable(),
+      }),
+    ),
+  }),
 });
 
 export const hubSessionsRpc = defineRpc({
@@ -101,12 +128,24 @@ export const hubSessionsRpc = defineRpc({
     favoritesOnly: z.boolean().optional(),
     days: z.number().int().min(1).max(3650).nullable().optional(),
     projects: z.array(z.string().max(500)).max(100).optional(),
+    directories: z.array(z.string().max(1000)).max(100).optional(),
+    fileTypes: z.array(z.string().max(20)).max(50).optional(),
     limit: z.number().int().min(1).max(200).optional(),
   }),
   output: z.object({
     totalSessions: z.number().int(),
     tookMs: z.number(),
     sessions: z.array(hubSessionSummarySchema),
+  }),
+});
+
+export const hubForkRpc = defineRpc({
+  name: "hub.fork",
+  input: z.object({ agentId: z.string().min(1) }),
+  output: z.object({
+    agentId: z.string(),
+    title: z.string(),
+    workspaceId: z.string().nullable(),
   }),
 });
 
@@ -187,7 +226,11 @@ export type HubMatch = z.infer<typeof hubMatchSchema>;
 export type HubSession = z.infer<typeof hubSessionSchema>;
 export type HubFavorite = z.infer<typeof hubFavoriteSchema>;
 export type HubProject = z.infer<typeof hubProjectsRpc.output>["projects"][number];
+export type HubDirectory = z.infer<typeof hubFacetsRpc.output>["directories"][number];
+export type HubFileType = z.infer<typeof hubFacetsRpc.output>["fileTypes"][number];
+export type HubFacets = z.infer<typeof hubFacetsRpc.output>;
 export type HubTemplate = z.infer<typeof hubTemplateSchema>;
+export type HubForkResult = z.infer<typeof hubForkRpc.output>;
 export type HubSessionSummary = z.infer<typeof hubSessionSummarySchema>;
 export type HubSyncResult = z.infer<typeof hubSyncRpc.output>;
 export type HubStatusResult = z.infer<typeof hubStatusRpc.output>;

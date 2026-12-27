@@ -3,10 +3,12 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { gunzipSync, gzip } from "node:zlib";
 import {
   applyOlderPage,
   applyTailPage,
   collapseWhitespace,
+  collectFileTypes,
   DAY_MS,
   DEFAULT_SEARCH_DAYS,
   projectNameFromCwd,
@@ -87,6 +89,8 @@ interface AgentRecord {
   syncedArchivedAt: string | null;
   lastError: string | null;
   retryAfter: number | null;
+  /** Extensions of files mentioned in the session messages (recomputed from messages, not persisted semantics). */
+  fileTypes: string[];
   messages: Msg[];
 }
 
@@ -154,6 +158,10 @@ export interface SearchInput {
   days?: number | null;
   /** Project keys to include. Empty or omitted includes every project. */
   projects?: string[];
+  /** Working directories (cwd values) to include. Empty or omitted includes every directory. */
+  directories?: string[];
+  /** File extensions (without dot) to include; a session matches when any of its file types is selected. */
+  fileTypes?: string[];
 }
 
 export interface ProjectView {
@@ -175,6 +183,7 @@ export interface SessionSummary {
   updatedAt: string | null;
   lastReplyAt: string | null;
   lastReplyPreview: string | null;
+  fileTypes: string[];
   favorited: boolean;
   note: string;
   messageCount: number;
@@ -184,7 +193,28 @@ export interface SessionsInput {
   favoritesOnly?: boolean;
   days?: number | null;
   projects?: string[];
+  directories?: string[];
+  fileTypes?: string[];
   limit?: number;
+}
+
+export interface DirectoryFacet {
+  key: string;
+  label: string;
+  cwd: string;
+  sessionCount: number;
+  lastActiveAt: string | null;
+}
+
+export interface FileTypeFacet {
+  type: string;
+  sessionCount: number;
+  lastActiveAt: string | null;
+}
+
+export interface FacetsOutput {
+  directories: DirectoryFacet[];
+  fileTypes: FileTypeFacet[];
 }
 
 export interface SearchOutput {
@@ -256,6 +286,7 @@ function normalizeRecord(raw: Partial<AgentRecord> & { id: string }): AgentRecor
     syncedArchivedAt: raw.syncedArchivedAt ?? null,
     lastError: raw.lastError ?? null,
     retryAfter: typeof raw.retryAfter === "number" ? raw.retryAfter : null,
+    fileTypes: collectFileTypes(messages),
     messages,
   };
 }
@@ -264,6 +295,21 @@ async function atomicWrite(file: string, data: string): Promise<void> {
   const tmp = file + "." + process.pid + "." + Math.random().toString(36).slice(2) + ".tmp";
   await fsp.writeFile(tmp, data, "utf8");
   await fsp.rename(tmp, file);
+}
+
+async function atomicWriteBuffer(file: string, data: Buffer): Promise<void> {
+  const tmp = file + "." + process.pid + "." + Math.random().toString(36).slice(2) + ".tmp";
+  await fsp.writeFile(tmp, data);
+  await fsp.rename(tmp, file);
+}
+
+function gzipBuffer(data: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    gzip(data, { level: 4 }, (error, result) => {
+      if (error) reject(error);
+      else resolve(result);
+    });
+  });
 }
 
 function ensureLower(messages: IndexedMessage[]): Msg[] {
@@ -327,6 +373,13 @@ function projectNameOf(rec: AgentRecord): string {
   return projectNameFromCwd(rec.cwd) || "未知项目";
 }
 
+function displayDirectory(cwd: string, homeDir: string): string {
+  if (!homeDir) return cwd;
+  if (cwd === homeDir) return "~";
+  if (cwd.startsWith(homeDir + path.sep)) return "~" + cwd.slice(homeDir.length);
+  return cwd;
+}
+
 /** Latest message timestamp, falling back to lastUserMessageAt and then updatedAt. */
 function activityTimestamp(rec: AgentRecord): string | null {
   let best: string | null = null;
@@ -372,7 +425,8 @@ export class SessionHub {
   private readonly templates: TemplateRecord[] = [];
   private readonly dirty = new Set<string>();
   private readonly dataDir: string;
-  private readonly indexPath: string;
+  private readonly agentsDir: string;
+  private readonly legacyIndexPath: string;
   private readonly favoritesPath: string;
   private readonly templatesPath: string;
   private seededTemplates = false;
@@ -380,7 +434,9 @@ export class SessionHub {
   private readonly maxPagesPerCall: number;
   private syncChain: Promise<unknown> = Promise.resolve();
   private inFlightSyncs = 0;
-  private saveDirty = false;
+  private readonly dirtyAgents = new Set<string>();
+  private readonly removedAgents = new Set<string>();
+  private legacyIndexNeedsCleanup = false;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private savePromise: Promise<void> | null = null;
   private favoriteWrites: Promise<unknown> = Promise.resolve();
@@ -390,19 +446,57 @@ export class SessionHub {
 
   constructor(options: HubOptions = {}) {
     this.dataDir = options.dataDir ?? path.join(resolvePaseoHome(), "plugin-data", PLUGIN_ID);
-    this.indexPath = path.join(this.dataDir, "index.json");
+    this.agentsDir = path.join(this.dataDir, "agents");
+    this.legacyIndexPath = path.join(this.dataDir, "index.json");
     this.favoritesPath = path.join(this.dataDir, "favorites.json");
     this.templatesPath = path.join(this.dataDir, "templates.json");
     this.pageSize = Math.max(1, options.pageSize ?? DEFAULT_PAGE_SIZE);
     this.maxPagesPerCall = Math.max(1, options.maxPagesPerCall ?? DEFAULT_MAX_PAGES_PER_CALL);
-    fs.mkdirSync(this.dataDir, { recursive: true });
+    fs.mkdirSync(this.agentsDir, { recursive: true });
     this.load();
     if (this.seededTemplates) void this.queueTemplateWrite().catch(() => undefined);
+    if (this.legacyIndexNeedsCleanup || this.dirtyAgents.size > 0) this.scheduleSave();
   }
 
-  private load(): void {
+  private shardPath(agentId: string): string {
+    // "." is encoded too so an id like ".." can never escape the agents directory.
+    const safe = encodeURIComponent(agentId).replace(/\./g, "%2E");
+    return path.join(this.agentsDir, safe + ".json.gz");
+  }
+
+  private loadShards(): number {
+    let count = 0;
+    let entries: fs.Dirent[] = [];
     try {
-      const raw = JSON.parse(fs.readFileSync(this.indexPath, "utf8")) as {
+      entries = fs.readdirSync(this.agentsDir, { withFileTypes: true });
+    } catch {
+      return 0;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".json.gz")) continue;
+      const file = path.join(this.agentsDir, entry.name);
+      try {
+        const text = gunzipSync(fs.readFileSync(file)).toString("utf8");
+        const parsed = JSON.parse(text) as { version?: number; agent?: Partial<AgentRecord> & { id?: string } };
+        if (parsed?.version !== 2 || !parsed.agent || typeof parsed.agent.id !== "string" || !parsed.agent.id) {
+          this.backupCorrupt(file);
+          continue;
+        }
+        const rec = normalizeRecord(parsed.agent as Partial<AgentRecord> & { id: string });
+        if (this.agents.has(rec.id)) continue;
+        this.agents.set(rec.id, rec);
+        count++;
+      } catch {
+        this.backupCorrupt(file);
+      }
+    }
+    return count;
+  }
+
+  private loadLegacyIndex(): number {
+    let count = 0;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.legacyIndexPath, "utf8")) as {
         version?: number;
         agents?: Record<string, Partial<AgentRecord> & { id: string }>;
       };
@@ -410,12 +504,23 @@ export class SessionHub {
         for (const [id, record] of Object.entries(raw.agents)) {
           if (!record || record.id !== id) continue;
           this.agents.set(id, normalizeRecord(record));
+          this.dirtyAgents.add(id);
+          count++;
         }
+        if (count > 0) this.legacyIndexNeedsCleanup = true;
       }
     } catch (error) {
-      // Missing index: start empty. A corrupt one is preserved for inspection before rebuilding.
-      if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") this.backupCorrupt(this.indexPath);
+      // Missing legacy index: nothing to migrate. A corrupt one is preserved before rebuilding.
+      if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") this.backupCorrupt(this.legacyIndexPath);
     }
+    return count;
+  }
+
+  private load(): void {
+    // Sharded gzip files are the current index format. Fall back to the legacy single index.json
+    // only when no shard exists, then migrate it into shards on the next save.
+    const shardCount = this.loadShards();
+    if (shardCount === 0) this.loadLegacyIndex();
     try {
       const raw = JSON.parse(fs.readFileSync(this.favoritesPath, "utf8")) as {
         version?: number;
@@ -480,37 +585,59 @@ export class SessionHub {
     }
   }
 
-  private serializeIndex(): string {
-    const agents: Record<string, unknown> = {};
-    for (const [id, record] of this.agents) {
-      agents[id] = {
-        ...record,
-        messages: record.messages.map((message) => ({ seq: message.seq, role: message.role, text: message.text, ts: message.ts })),
-      };
-    }
-    return JSON.stringify({ version: 1, savedAt: new Date().toISOString(), agents });
+  private serializeAgentShard(rec: AgentRecord): string {
+    return JSON.stringify({
+      version: 2,
+      savedAt: new Date().toISOString(),
+      agent: {
+        ...rec,
+        messages: rec.messages.map((message) => ({ seq: message.seq, role: message.role, text: message.text, ts: message.ts })),
+      },
+    });
   }
 
   private scheduleSave(): void {
     if (this.closed) return;
-    this.saveDirty = true;
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       void this.flushIndex();
-    }, 800);
+    }, 600);
+  }
+
+  private async writeShard(rec: AgentRecord): Promise<void> {
+    const json = this.serializeAgentShard(rec);
+    const compressed = await gzipBuffer(Buffer.from(json, "utf8"));
+    await atomicWriteBuffer(this.shardPath(rec.id), compressed);
   }
 
   private flushIndex(): Promise<void> {
     if (this.savePromise) return this.savePromise;
     const run = (async () => {
-      while (this.saveDirty) {
-        this.saveDirty = false;
+      while (this.dirtyAgents.size > 0 || this.removedAgents.size > 0) {
+        const writeIds = Array.from(this.dirtyAgents);
+        this.dirtyAgents.clear();
+        const removeIds = Array.from(this.removedAgents);
+        this.removedAgents.clear();
         try {
-          await atomicWrite(this.indexPath, this.serializeIndex());
+          for (const id of writeIds) {
+            const rec = this.agents.get(id);
+            if (!rec) continue;
+            await this.writeShard(rec);
+          }
+          for (const id of removeIds) {
+            await fsp.rm(this.shardPath(id), { force: true });
+          }
+          if (this.legacyIndexNeedsCleanup && this.dirtyAgents.size === 0 && this.removedAgents.size === 0) {
+            await fsp.rm(this.legacyIndexPath, { force: true });
+            this.legacyIndexNeedsCleanup = false;
+          }
         } catch (error) {
-          this.saveDirty = true;
-          console.error("[session-hub] failed to save index", error);
+          for (const id of writeIds) {
+            if (this.agents.has(id)) this.dirtyAgents.add(id);
+          }
+          for (const id of removeIds) this.removedAgents.add(id);
+          console.error("[session-hub] failed to save index shards", error);
           break;
         }
       }
@@ -519,6 +646,16 @@ export class SessionHub {
       this.savePromise = null;
     });
     return this.savePromise;
+  }
+
+  /** Waits for queued index shard writes (used by tests and orderly shutdown). */
+  async flush(): Promise<void> {
+    await this.flushIndex();
+    if (this.savePromise) await this.savePromise;
+  }
+
+  private markAgentDirty(agentId: string): void {
+    this.dirtyAgents.add(agentId);
   }
 
   private queueFavoriteWrite(): Promise<void> {
@@ -608,25 +745,32 @@ export class SessionHub {
           syncedArchivedAt: null,
           lastError: null,
           retryAfter: null,
+          fileTypes: [],
           messages: [],
         };
         this.agents.set(snap.id, rec);
         this.dirty.add(snap.id);
+        this.markAgentDirty(snap.id);
         changed = true;
       } else {
+        let recChanged = false;
         for (const key of Object.keys(meta) as Array<keyof AgentMeta>) {
           if (rec[key] !== meta[key]) {
             (rec as unknown as Record<string, unknown>)[key] = meta[key];
-            changed = true;
+            recChanged = true;
           }
         }
         if (rec.projectKey !== projectKey) {
           rec.projectKey = projectKey;
-          changed = true;
+          recChanged = true;
         }
         if (rec.projectName !== projectName) {
           rec.projectName = projectName;
+          recChanged = true;
+        }
+        if (recChanged) {
           changed = true;
+          this.markAgentDirty(rec.id);
         }
       }
     }
@@ -636,6 +780,8 @@ export class SessionHub {
         if (!snapById.has(id)) {
           this.agents.delete(id);
           this.dirty.delete(id);
+          this.dirtyAgents.delete(id);
+          this.removedAgents.add(id);
           changed = true;
         }
       }
@@ -663,9 +809,13 @@ export class SessionHub {
       try {
         const result = await this.pullAgent(paseo, snap, rec, deadline, this.maxPagesPerCall - pagesFetched);
         pagesFetched += result.pages;
+        const hadError = rec.lastError !== null || rec.retryAfter !== null;
         rec.lastError = null;
         rec.retryAfter = null;
-        if (result.changed || result.pages > 0) totalChanged = true;
+        if (result.changed || hadError) {
+          totalChanged = true;
+          this.markAgentDirty(rec.id);
+        }
       } catch (error) {
         rec.lastError = error instanceof Error ? error.message : String(error);
         rec.retryAfter = Date.now() + ERROR_BACKOFF_MS;
@@ -705,13 +855,18 @@ export class SessionHub {
       if (older.restart) break;
     }
 
+    if (changed) rec.fileTypes = collectFileTypes(rec.messages);
+    let mutated = changed;
     if (rec.fullyIndexed && !rec.olderCursor) {
-      rec.syncedUpdatedAt = snap.updatedAt ?? null;
-      rec.syncedArchivedAt = snap.archivedAt ?? null;
+      const nextUpdated = snap.updatedAt ?? null;
+      const nextArchived = snap.archivedAt ?? null;
+      if (rec.syncedUpdatedAt !== nextUpdated || rec.syncedArchivedAt !== nextArchived) mutated = true;
+      rec.syncedUpdatedAt = nextUpdated;
+      rec.syncedArchivedAt = nextArchived;
       rec.retryAfter = null;
       this.dirty.delete(rec.id);
     }
-    return { pages, changed };
+    return { pages, changed: mutated };
   }
 
   private outcome(changed: boolean): SyncOutcome {
@@ -779,6 +934,63 @@ export class SessionHub {
     return Array.from(map.values()).sort((a, b) => compareIsoDesc(a.lastActiveAt, b.lastActiveAt) || a.name.localeCompare(b.name));
   }
 
+  facets(): FacetsOutput {
+    const homeDir = os.homedir();
+    const directoryMap = new Map<string, DirectoryFacet>();
+    const typeMap = new Map<string, FileTypeFacet>();
+    for (const rec of this.agents.values()) {
+      const activity = lastReplyInfo(rec).at ?? activityTimestamp(rec);
+      if (rec.cwd) {
+        const existing = directoryMap.get(rec.cwd);
+        if (existing) {
+          existing.sessionCount++;
+          if (activity && (!existing.lastActiveAt || activity > existing.lastActiveAt)) existing.lastActiveAt = activity;
+        } else {
+          directoryMap.set(rec.cwd, {
+            key: rec.cwd,
+            label: displayDirectory(rec.cwd, homeDir),
+            cwd: rec.cwd,
+            sessionCount: 1,
+            lastActiveAt: activity,
+          });
+        }
+      }
+      for (const type of rec.fileTypes) {
+        const existing = typeMap.get(type);
+        if (existing) {
+          existing.sessionCount++;
+          if (activity && (!existing.lastActiveAt || activity > existing.lastActiveAt)) existing.lastActiveAt = activity;
+        } else {
+          typeMap.set(type, { type, sessionCount: 1, lastActiveAt: activity });
+        }
+      }
+    }
+    return {
+      directories: Array.from(directoryMap.values()).sort(
+        (a, b) => compareIsoDesc(a.lastActiveAt, b.lastActiveAt) || a.label.localeCompare(b.label),
+      ),
+      fileTypes: Array.from(typeMap.values()).sort(
+        (a, b) => b.sessionCount - a.sessionCount || a.type.localeCompare(b.type),
+      ),
+    };
+  }
+
+  forkSource(agentId: string): {
+    title: string;
+    cwd: string | null;
+    workspaceId: string | null;
+    messages: Array<{ role: "user" | "assistant"; text: string }>;
+  } | null {
+    const rec = this.agents.get(agentId);
+    if (!rec) return null;
+    return {
+      title: displayTitle(rec),
+      cwd: rec.cwd,
+      workspaceId: rec.workspaceId,
+      messages: rec.messages.map((message) => ({ role: message.role, text: message.text })),
+    };
+  }
+
   async setFavorite(agentId: string, note: string): Promise<FavoriteView> {
     const existing = this.favorites.get(agentId);
     const now = new Date().toISOString();
@@ -814,6 +1026,8 @@ export class SessionHub {
     const days = input.days === undefined ? DEFAULT_SEARCH_DAYS : input.days;
     const sinceMs = days === null ? null : Date.now() - days * DAY_MS;
     const projectKeys = input.projects && input.projects.length > 0 ? input.projects : null;
+    const directories = input.directories && input.directories.length > 0 ? input.directories : null;
+    const fileTypes = input.fileTypes && input.fileTypes.length > 0 ? input.fileTypes : null;
     const limit = Math.min(200, Math.max(1, input.limit ?? 100));
     const rows: Array<{ session: SessionSummary; sortAt: string | null }> = [];
     for (const rec of this.agents.values()) {
@@ -821,6 +1035,8 @@ export class SessionHub {
       if (input.favoritesOnly && !favorite) continue;
       const projectKey = projectKeyOf(rec);
       if (projectKeys && (!projectKey || !projectKeys.includes(projectKey))) continue;
+      if (directories && (!rec.cwd || !directories.includes(rec.cwd))) continue;
+      if (fileTypes && !rec.fileTypes.some((type) => fileTypes.includes(type))) continue;
       if (sinceMs !== null) {
         const activity = activityTimestamp(rec);
         const activityMs = activity ? Date.parse(activity) : NaN;
@@ -840,6 +1056,7 @@ export class SessionHub {
           updatedAt: rec.updatedAt,
           lastReplyAt: reply.at,
           lastReplyPreview: reply.preview,
+          fileTypes: rec.fileTypes.slice(0, 24),
           favorited: Boolean(favorite),
           note: favorite?.note ?? "",
           messageCount: rec.messages.length,
@@ -855,6 +1072,8 @@ export class SessionHub {
     const days = input.days === undefined ? DEFAULT_SEARCH_DAYS : input.days;
     const sinceMs = days === null ? null : Date.now() - days * DAY_MS;
     const projectKeys = input.projects && input.projects.length > 0 ? input.projects : null;
+    const directories = input.directories && input.directories.length > 0 ? input.directories : null;
+    const fileTypes = input.fileTypes && input.fileTypes.length > 0 ? input.fileTypes : null;
     const docs = Array.from(this.agents.values()).map((rec) => {
       const favorite = this.favorites.get(rec.id);
       return {
@@ -862,8 +1081,10 @@ export class SessionHub {
         title: rec.title ?? "",
         fallbackTitle: firstUserText(rec) || "未命名会话",
         cwd: rec.cwd,
+        directory: rec.cwd,
         projectKey: projectKeyOf(rec),
         projectName: projectNameOf(rec),
+        fileTypes: rec.fileTypes,
         activityAt: activityTimestamp(rec),
         provider: rec.provider,
         status: rec.status,
@@ -879,6 +1100,8 @@ export class SessionHub {
       limit: input.limit,
       sinceMs,
       projectKeys,
+      directories,
+      fileTypes,
     });
     return {
       query: input.query,
@@ -939,7 +1162,6 @@ export class SessionHub {
     } catch {
       // ignore
     }
-    this.saveDirty = true;
     try {
       await this.flushIndex();
     } catch {

@@ -1,9 +1,12 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { forkSession, type ForkPaseoLike } from "./server/fork";
 import { SessionHub, type PaseoLike } from "./server/hub";
 import {
   hubFavoriteRemoveRpc,
   hubFavoriteSetRpc,
+  hubFacetsRpc,
   hubFavoritesListRpc,
+  hubForkRpc,
   hubProjectsRpc,
   hubSearchRpc,
   hubSessionsRpc,
@@ -21,6 +24,8 @@ export default function contribute(server: PluginServerContext) {
   server.handle(hubSessionsRpc, (input) => hub.listSessions(input));
   server.handle(hubFavoritesListRpc, () => ({ favorites: hub.listFavorites() }));
   server.handle(hubProjectsRpc, () => ({ projects: hub.projects() }));
+  server.handle(hubFacetsRpc, () => hub.facets());
+  server.handle(hubForkRpc, (input, context) => forkSession(context.paseo as unknown as ForkPaseoLike, hub, input.agentId));
   server.handle(hubTemplatesListRpc, () => ({ templates: hub.listTemplates() }));
   server.handle(hubTemplateSaveRpc, async ({ id, title, text }) => ({ template: await hub.saveTemplate({ id: id ?? null, title, text }) }));
   server.handle(hubTemplateRemoveRpc, async ({ id }) => ({ removed: await hub.removeTemplate(id) }));

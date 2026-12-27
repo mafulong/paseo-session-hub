@@ -1,7 +1,7 @@
 {
   "id": "session-hub",
   "name": "Session Hub",
-  "description": "Bookmark sessions with notes, search or browse sessions with time and project filters, and insert saved prompt snippets.",
+  "description": "Bookmark sessions with notes, search or browse sessions with time, project, directory and file-type filters, fork sessions from context, and insert saved prompt snippets.",
   "media": [
     "assets/screenshot-search.png"
   ],
@@ -11,7 +11,7 @@
   "translations": {
     "zh-CN": {
       "name": "会话收藏与搜索",
-      "description": "收藏并备注会话，按时间和项目筛选搜索或浏览会话，维护常见文案一键插入输入框"
+      "description": "收藏并备注会话，按时间、项目、目录、文件类型筛选搜索或浏览会话，基于上下文 Fork 新会话，维护常见文案一键插入输入框"
     }
   }
 }
