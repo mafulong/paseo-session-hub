@@ -6,6 +6,7 @@ import {
   hubFavoritesListRpc,
   hubProjectsRpc,
   hubSearchRpc,
+  hubSessionsRpc,
   hubStatusRpc,
   hubSyncRpc,
   hubTemplateRemoveRpc,
@@ -17,6 +18,7 @@ export default function contribute(server: PluginServerContext) {
   const hub = new SessionHub();
 
   server.handle(hubSearchRpc, (input) => hub.search(input));
+  server.handle(hubSessionsRpc, (input) => hub.listSessions(input));
   server.handle(hubFavoritesListRpc, () => ({ favorites: hub.listFavorites() }));
   server.handle(hubProjectsRpc, () => ({ projects: hub.projects() }));
   server.handle(hubTemplatesListRpc, () => ({ templates: hub.listTemplates() }));

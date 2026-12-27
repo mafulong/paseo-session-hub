@@ -3,8 +3,8 @@ import { FlatList, Icon, Loading, Modal, ScrollView, TextInput, useToast } from 
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View, type TextStyle } from "react-native";
-import { hubProjectsRpc, hubSearchRpc, hubSyncRpc, type HubFavorite, type HubSession } from "../shared/contracts";
-import { useFavoriteActions, useFavoritesQuery, useHubSync, type SyncProgress } from "./favorites";
+import { hubProjectsRpc, hubSearchRpc, hubSessionsRpc, hubSyncRpc, type HubSession, type HubSessionSummary } from "../shared/contracts";
+import { useFavoriteActions, useHubSync, type SyncProgress } from "./favorites";
 import { formatRelativeTime, rangesForTerms } from "./format";
 
 type Theme = PluginScreenProps["theme"];
@@ -157,47 +157,74 @@ function cardStyle(theme: Theme) {
   } as const;
 }
 
-function FavoriteCard({
+function SessionCard({
   item,
   theme,
   busy,
   onOpen,
   onEdit,
-  onRemove,
+  onToggleFavorite,
 }: {
-  item: HubFavorite;
+  item: HubSessionSummary;
   theme: Theme;
   busy: boolean;
   onOpen: () => void;
   onEdit: () => void;
-  onRemove: () => void;
+  onToggleFavorite: () => void;
 }) {
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
+  const replyTime = item.lastReplyAt ? "最后回复 " + formatRelativeTime(item.lastReplyAt) : formatRelativeTime(item.updatedAt);
+  const pieces = [item.project || item.cwd || "未知位置", item.provider, replyTime].filter(Boolean);
+  const badgeStyle = { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.colors.surface2 } as const;
+  const badgeTextStyle = { color: theme.colors.foregroundMuted, fontSize: small - 1 } as const;
   return (
     <View style={cardStyle(theme)}>
       <Pressable accessibilityRole="button" accessibilityLabel={"打开会话 " + item.title} onPress={onOpen} style={{ gap: 6 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+          {item.archived ? (
+            <View style={badgeStyle}>
+              <Text style={badgeTextStyle}>已归档</Text>
+            </View>
+          ) : null}
+          {item.favorited ? (
+            <View style={badgeStyle}>
+              <Text style={badgeTextStyle}>已收藏</Text>
+            </View>
+          ) : null}
+          <View style={badgeStyle}>
+            <Text style={badgeTextStyle}>{item.messageCount + " 条消息"}</Text>
+          </View>
+        </View>
         <Text numberOfLines={2} style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16, fontWeight: "600" }}>
           {item.title}
         </Text>
-        <MetaLine item={item} theme={theme} />
-        <Text
-          numberOfLines={4}
-          style={{
-            color: item.note ? theme.colors.foreground : theme.colors.foregroundMuted,
-            fontSize: base,
-            fontStyle: item.note ? "normal" : "italic",
-            lineHeight: base * 1.45,
-          }}
-        >
-          {item.note ? "备注：" + item.note : "还没有备注，点击下方「编辑备注」添加"}
+        <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: small }}>
+          {pieces.join(" · ")}
         </Text>
+        {item.note ? (
+          <Text numberOfLines={3} style={{ color: theme.colors.foreground, fontSize: base, lineHeight: base * 1.45 }}>
+            {"备注：" + item.note}
+          </Text>
+        ) : null}
+        {item.lastReplyPreview ? (
+          <Text numberOfLines={2} style={{ color: theme.colors.foregroundMuted, fontSize: base, lineHeight: base * 1.45 }}>
+            {item.lastReplyPreview}
+          </Text>
+        ) : null}
         <Text style={{ color: theme.colors.accent, fontSize: small, fontWeight: "600" }}>打开会话 →</Text>
       </Pressable>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <ActionButton label="打开会话" icon="ArrowUpRight" primary onPress={onOpen} theme={theme} />
-        <ActionButton label="编辑备注" icon="Pencil" onPress={onEdit} theme={theme} />
-        <ActionButton label="取消收藏" icon="StarOff" danger onPress={onRemove} theme={theme} disabled={busy} />
+        <ActionButton
+          label={item.favorited ? "取消收藏" : "收藏"}
+          icon={item.favorited ? "StarOff" : "Star"}
+          danger={item.favorited}
+          disabled={busy}
+          onPress={onToggleFavorite}
+          theme={theme}
+        />
+        {item.favorited ? <ActionButton label="编辑备注" icon="Pencil" onPress={onEdit} theme={theme} /> : null}
       </View>
     </View>
   );
@@ -376,8 +403,8 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
   const toast = useToast();
   const queryClient = useQueryClient();
   const progress = useHubSync();
-  const favoritesQuery = useFavoritesQuery();
   const search = useRpc(hubSearchRpc);
+  const sessionsRpc = useRpc(hubSessionsRpc);
   const projectsRpc = useRpc(hubProjectsRpc);
   const syncNow = useRpc(hubSyncRpc);
   const { save, remove } = useFavoriteActions();
@@ -408,6 +435,19 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
     placeholderData: keepPreviousData,
     staleTime: 3000,
   });
+  const sessionsQuery = useQuery({
+    queryKey: ["session-hub", "sessions", favoritesOnly, days, selectedProjectKey],
+    queryFn: () =>
+      sessionsRpc({
+        favoritesOnly,
+        days,
+        limit: 100,
+        ...(selectedProjects.length > 0 ? { projects: selectedProjects } : {}),
+      }),
+    enabled: !searching,
+    placeholderData: keepPreviousData,
+    staleTime: 3000,
+  });
   const timeLabel = days === null ? "全部时间" : "最近 " + days + " 天";
   const projectLabel = selectedProjects.length === 0 ? "全部项目" : "已选 " + selectedProjects.length + " 个项目";
   const filterSummary = timeLabel + " · " + projectLabel;
@@ -433,7 +473,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
   }, []);
 
   const toggleFavorite = useCallback(
-    async (session: HubSession) => {
+    async (session: { agentId: string; favorited: boolean }) => {
       if (mutatingId) return;
       setMutatingId(session.agentId);
       try {
@@ -453,21 +493,6 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
     [mutatingId, remove, save, toast],
   );
 
-  const removeFavorite = useCallback(
-    async (agentId: string) => {
-      if (mutatingId) return;
-      setMutatingId(agentId);
-      try {
-        await remove(agentId);
-        toast.show("已取消收藏");
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : "操作失败");
-      } finally {
-        setMutatingId(null);
-      }
-    },
-    [mutatingId, remove, toast],
-  );
 
   const handleSaveNote = useCallback(
     async (agentId: string, note: string) => {
@@ -491,8 +516,6 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
       toast.error(error instanceof Error ? error.message : "刷新失败");
     }
   }
-
-  const favorites = favoritesQuery.data?.favorites ?? [];
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
@@ -573,8 +596,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
             <Text style={{ color: theme.colors.foreground, fontSize: small }}>文案</Text>
           </Pressable>
         </View>
-        {searching ? (
-          <View style={{ gap: 8 }}>
+        <View style={{ gap: 8 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Text style={{ width: 30, color: theme.colors.foregroundMuted, fontSize: small }}>时间</Text>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ gap: 6, alignItems: "center" }}>
@@ -612,8 +634,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
                 ))}
               </ScrollView>
             </View>
-          </View>
-        ) : null}
+        </View>
       </View>
 
       {searching ? (
@@ -677,40 +698,66 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
             )}
           />
         )
-      ) : favoritesQuery.isPending && !favoritesQuery.data ? (
+      ) : sessionsQuery.isPending && !sessionsQuery.data ? (
         <Loading />
-      ) : favoritesQuery.isError && !favoritesQuery.data ? (
+      ) : sessionsQuery.isError && !sessionsQuery.data ? (
         <View style={{ padding, gap: 10 }}>
           <InfoCard
-            title="读取收藏失败"
-            body={favoritesQuery.error instanceof Error ? favoritesQuery.error.message : String(favoritesQuery.error)}
+            title="读取会话列表失败"
+            body={sessionsQuery.error instanceof Error ? sessionsQuery.error.message : String(sessionsQuery.error)}
             theme={theme}
           />
           <View style={{ flexDirection: "row" }}>
-            <ActionButton label="重试" icon="RefreshCw" onPress={() => void favoritesQuery.refetch()} theme={theme} />
+            <ActionButton label="重试" icon="RefreshCw" onPress={() => void sessionsQuery.refetch()} theme={theme} />
           </View>
         </View>
       ) : (
-        <FlatList<HubFavorite>
-          data={favorites}
+        <FlatList<HubSessionSummary>
+          data={sessionsQuery.data?.sessions ?? []}
           keyExtractor={(item) => item.agentId}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ padding, gap: 10, paddingBottom: padding * 2 }}
+          ListHeaderComponent={
+            sessionsQuery.data ? (
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: small, paddingBottom: 4 }}>
+                {
+                  "共 " +
+                  sessionsQuery.data.totalSessions +
+                  " 个会话 · 按最后 AI 回复倒序" +
+                  (sessionsQuery.data.totalSessions > sessionsQuery.data.sessions.length ? "，显示前 " + sessionsQuery.data.sessions.length + " 个" : "") +
+                  " · " +
+                  filterSummary +
+                  " · " +
+                  sessionsQuery.data.tookMs +
+                  " ms" +
+                  (sessionsQuery.isFetching ? " · 更新中…" : "")
+                }
+              </Text>
+            ) : null
+          }
           ListEmptyComponent={
-            <InfoCard
-              title="还没有收藏的会话"
-              body={"· 打开任意会话，点击输入框上方的「收藏」胶囊即可收藏\n· 再次点击胶囊可以编辑备注\n· 在上方搜索框输入关键词，可搜索所有会话的标题、备注和对话内容"}
-              theme={theme}
-            />
+            favoritesOnly ? (
+              <InfoCard
+                title="还没有收藏的会话"
+                body={"· 打开任意会话，点击输入框上方的「收藏」胶囊即可收藏\n· 再次点击胶囊可以编辑备注\n· 取消上方「仅看收藏」可查看全部会话"}
+                theme={theme}
+              />
+            ) : (
+              <InfoCard
+                title="没有符合条件的会话"
+                body={"当前筛选：" + filterSummary + "。可以切换到更长时间范围（例如 30 天 或 全部）或选择全部项目。"}
+                theme={theme}
+              />
+            )
           }
           renderItem={({ item }) => (
-            <FavoriteCard
+            <SessionCard
               item={item}
               theme={theme}
               busy={mutatingId === item.agentId}
               onOpen={() => openAgent(item.agentId)}
               onEdit={() => openEditor(item.agentId, item.title, item.note)}
-              onRemove={() => void removeFavorite(item.agentId)}
+              onToggleFavorite={() => void toggleFavorite(item)}
             />
           )}
         />

@@ -260,6 +260,32 @@ async function main(): Promise<void> {
     assert.equal(hub.search({ query: "sharedword", projects: ["pk-agent-b"] }).totalSessions, 0);
     assert.equal(hub.search({ query: "sharedword", projects: ["pk-agent-b"], days: 30 }).totalSessions, 1);
 
+    // Session listing (empty search): sorted by last assistant reply, filtered by time/project/favorites
+    const listedDefault = hub.listSessions({});
+    assert.equal(listedDefault.totalSessions, 1);
+    assert.equal(listedDefault.sessions[0]!.agentId, "agent-a");
+    assert.equal(listedDefault.sessions[0]!.lastReplyAt, oneHourAgo);
+    assert.ok(listedDefault.sessions[0]!.lastReplyPreview!.includes("zonkify"));
+    assert.equal(listedDefault.sessions[0]!.favorited, true);
+    assert.equal(listedDefault.sessions[0]!.note, "上线部署方案");
+    assert.equal(listedDefault.sessions[0]!.messageCount, 7);
+    const listedAll = hub.listSessions({ days: null });
+    assert.equal(listedAll.totalSessions, 2);
+    assert.deepEqual(listedAll.sessions.map((item) => item.agentId), ["agent-a", "agent-b"]);
+    assert.ok(listedAll.sessions[1]!.lastReplyAt! < listedAll.sessions[0]!.lastReplyAt!);
+    assert.equal(listedAll.sessions[1]!.title, "学习 Rust");
+    assert.equal(listedAll.sessions[1]!.project, "proj-agent-b");
+    // Preview comes from the latest assistant message, not the trailing user message.
+    assert.equal(listedAll.sessions[1]!.lastReplyPreview, "所有权是 Rust 的核心概念。");
+    assert.equal(hub.listSessions({ days: 30 }).totalSessions, 2);
+    assert.equal(hub.listSessions({ days: 7 }).totalSessions, 1);
+    assert.deepEqual(hub.listSessions({ days: null, projects: ["pk-agent-b"] }).sessions.map((item) => item.agentId), ["agent-b"]);
+    assert.deepEqual(hub.listSessions({ days: null, favoritesOnly: true }).sessions.map((item) => item.agentId), ["agent-a"]);
+    const listedLimit = hub.listSessions({ days: null, limit: 1 });
+    assert.equal(listedLimit.totalSessions, 2);
+    assert.equal(listedLimit.sessions.length, 1);
+    assert.equal(listedLimit.sessions[0]!.agentId, "agent-a");
+
     // Persistence across reload
     await hub.close();
     const reloaded = new SessionHub({ dataDir: dir, pageSize: 2, maxPagesPerCall: 2 });
@@ -280,6 +306,10 @@ async function main(): Promise<void> {
     assert.equal(reloaded.search({ query: "所有权", days: null }).totalSessions, 0);
     assert.equal(reloaded.search({ query: "quuxword", days: null }).totalSessions, 1);
     assert.equal(reloaded.search({ query: "quuxword" }).totalSessions, 0);
+    // A session without an assistant reply falls back to activity time and has no preview.
+    const agentBListed = reloaded.listSessions({ days: null }).sessions.find((item) => item.agentId === "agent-b")!;
+    assert.equal(agentBListed.lastReplyPreview, null);
+    assert.ok(agentBListed.lastReplyAt);
 
     // Rewind within the same epoch (smaller window) rebuilds that session
     const timelineC = host.addAgent("agent-c", "回滚测试", [

@@ -164,6 +164,29 @@ export interface ProjectView {
   lastActiveAt: string | null;
 }
 
+export interface SessionSummary {
+  agentId: string;
+  title: string;
+  cwd: string | null;
+  project: string;
+  provider: string | null;
+  status: string | null;
+  archived: boolean;
+  updatedAt: string | null;
+  lastReplyAt: string | null;
+  lastReplyPreview: string | null;
+  favorited: boolean;
+  note: string;
+  messageCount: number;
+}
+
+export interface SessionsInput {
+  favoritesOnly?: boolean;
+  days?: number | null;
+  projects?: string[];
+  limit?: number;
+}
+
 export interface SearchOutput {
   query: string;
   terms: string[];
@@ -318,6 +341,29 @@ function activityTimestamp(rec: AgentRecord): string | null {
   }
   if (best) return best;
   return rec.lastUserMessageAt ?? rec.updatedAt ?? null;
+}
+
+/** Time and text of the latest assistant reply; falls back to session activity time. */
+function lastReplyInfo(rec: AgentRecord): { at: string | null; preview: string | null } {
+  let bestAt: string | null = null;
+  let bestMs = -Infinity;
+  let bestText: string | null = null;
+  let lastAssistantText: string | null = null;
+  for (const message of rec.messages) {
+    if (message.role !== "assistant") continue;
+    if (message.text) lastAssistantText = message.text;
+    if (!message.ts) continue;
+    const time = Date.parse(message.ts);
+    if (Number.isFinite(time) && time > bestMs) {
+      bestMs = time;
+      bestAt = message.ts;
+      bestText = message.text;
+    }
+  }
+  const previewSource = bestText ?? lastAssistantText;
+  const preview = previewSource ? collapseWhitespace(previewSource).slice(0, 220) : null;
+  if (bestAt) return { at: bestAt, preview };
+  return { at: activityTimestamp(rec), preview };
 }
 
 export class SessionHub {
@@ -761,6 +807,47 @@ export class SessionHub {
     const removed = this.favorites.delete(agentId);
     if (removed) await this.queueFavoriteWrite();
     return removed;
+  }
+
+  listSessions(input: SessionsInput): { totalSessions: number; tookMs: number; sessions: SessionSummary[] } {
+    const started = Date.now();
+    const days = input.days === undefined ? DEFAULT_SEARCH_DAYS : input.days;
+    const sinceMs = days === null ? null : Date.now() - days * DAY_MS;
+    const projectKeys = input.projects && input.projects.length > 0 ? input.projects : null;
+    const limit = Math.min(200, Math.max(1, input.limit ?? 100));
+    const rows: Array<{ session: SessionSummary; sortAt: string | null }> = [];
+    for (const rec of this.agents.values()) {
+      const favorite = this.favorites.get(rec.id);
+      if (input.favoritesOnly && !favorite) continue;
+      const projectKey = projectKeyOf(rec);
+      if (projectKeys && (!projectKey || !projectKeys.includes(projectKey))) continue;
+      if (sinceMs !== null) {
+        const activity = activityTimestamp(rec);
+        const activityMs = activity ? Date.parse(activity) : NaN;
+        if (!Number.isFinite(activityMs) || activityMs < sinceMs) continue;
+      }
+      const reply = lastReplyInfo(rec);
+      rows.push({
+        sortAt: reply.at ?? rec.updatedAt,
+        session: {
+          agentId: rec.id,
+          title: displayTitle(rec),
+          cwd: rec.cwd,
+          project: projectNameOf(rec),
+          provider: rec.provider,
+          status: rec.status,
+          archived: Boolean(rec.archivedAt),
+          updatedAt: rec.updatedAt,
+          lastReplyAt: reply.at,
+          lastReplyPreview: reply.preview,
+          favorited: Boolean(favorite),
+          note: favorite?.note ?? "",
+          messageCount: rec.messages.length,
+        },
+      });
+    }
+    rows.sort((a, b) => compareIsoDesc(a.sortAt, b.sortAt) || compareIsoDesc(a.session.updatedAt, b.session.updatedAt));
+    return { totalSessions: rows.length, tookMs: Date.now() - started, sessions: rows.slice(0, limit).map((row) => row.session) };
   }
 
   search(input: SearchInput): SearchOutput {
