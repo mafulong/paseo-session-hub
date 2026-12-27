@@ -5,6 +5,7 @@ import {
   buildForkTranscript,
   buildSnippet,
   collectFileTypes,
+  collectToolFileTypes,
   emptyCursor,
   extractFileTypes,
   messageFromEntry,
@@ -285,7 +286,20 @@ assert.deepEqual(extracted, { seq: 3, role: "assistant", text: "hello", ts: "202
   assert.deepEqual(extractFileTypes("配置在 config.YAML 与 .env，还有 Dockerfile"), ["env", "yaml"]);
   assert.deepEqual(extractFileTypes("版本 1.2.3，示例 e.g. this，域名 example.com"), []);
   assert.deepEqual(extractFileTypes("没有文件"), []);
+  assert.deepEqual(extractFileTypes("修改 go.mod 和 go.sum 后运行 go test，日志在 run.jsonl，构建产物 app.wasm"), ["go", "jsonl", "wasm"]);
   assert.deepEqual(collectFileTypes([{ text: "a.vue" }, { text: "b.py" }, { text: "c.VUE" }]), ["py", "vue"]);
+
+  // tool call entries contribute extensions without becoming searchable messages
+  const toolTypes = new Set<string>();
+  collectToolFileTypes(
+    [
+      { seqStart: 1, item: { type: "reasoning", text: "thinking about main.go" } },
+      { seqStart: 2, item: { type: "tool_call", callId: "c1", name: "read", detail: { type: "read", filePath: "cmd/server/main.go", nested: { text: "pkg/util.go" } } } },
+      { seqStart: 3, item: { type: "tool_call", callId: "c2", name: "edit", detail: { type: "edit", filePath: "README.md" } } },
+    ],
+    toolTypes,
+  );
+  assert.deepEqual(Array.from(toolTypes).sort(), ["go", "md"]);
 }
 
 // search performance sanity on a larger corpus

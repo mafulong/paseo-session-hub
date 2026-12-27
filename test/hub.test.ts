@@ -17,7 +17,7 @@ const OLD_BASE_MS = Date.now() - 10 * DAY_MS;
 
 interface FakeMessage {
   seq: number;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "tool";
   text: string;
   ts?: string;
 }
@@ -27,7 +27,17 @@ function toRaw(list: FakeMessage[]): RawTimelineEntry[] {
     seqStart: message.seq,
     seqEnd: message.seq,
     timestamp: message.ts ?? new Date(OLD_BASE_MS + message.seq * 1000).toISOString(),
-    item: { type: message.role === "user" ? "user_message" : "assistant_message", text: message.text },
+    item:
+      message.role === "tool"
+        ? {
+            type: "tool_call",
+            callId: "call-" + message.seq,
+            name: "read",
+            status: "completed",
+            error: null,
+            detail: { type: "read", filePath: message.text.trim() },
+          }
+        : { type: message.role === "user" ? "user_message" : "assistant_message", text: message.text },
   }));
 }
 
@@ -38,7 +48,7 @@ class FakeTimeline {
   nextReset = false;
   nextGap = false;
 
-  setConversation(epoch: string, messages: Array<{ role: "user" | "assistant"; text: string; ts?: string }>): void {
+  setConversation(epoch: string, messages: Array<{ role: "user" | "assistant" | "tool"; text: string; ts?: string }>): void {
     this.epoch = epoch;
     this.entries = messages.map((message, index) => ({
       seq: index + 1,
@@ -48,7 +58,7 @@ class FakeTimeline {
     }));
   }
 
-  append(role: "user" | "assistant", text: string, ts?: string): void {
+  append(role: "user" | "assistant" | "tool", text: string, ts?: string): void {
     const last = this.entries[this.entries.length - 1];
     this.entries.push({ seq: (last?.seq ?? 0) + 1, role, text, ...(ts ? { ts } : {}) });
   }
@@ -120,7 +130,7 @@ class FakeHost implements PaseoLike {
 
   readonly agents: PaseoLike["agents"];
 
-  addAgent(id: string, title: string, messages: Array<{ role: "user" | "assistant"; text: string; ts?: string }>): FakeTimeline {
+  addAgent(id: string, title: string, messages: Array<{ role: "user" | "assistant" | "tool"; text: string; ts?: string }>): FakeTimeline {
     const timeline = new FakeTimeline();
     timeline.setConversation("epoch-1", messages);
     this.records.set(id, {
@@ -178,6 +188,7 @@ async function main(): Promise<void> {
       { role: "user", text: "解释一下所有权（参考 notes.md）" },
       { role: "assistant", text: "所有权是 Rust 的核心概念。" },
       { role: "user", text: "另一个 sharedword 仅用于过滤测试" },
+      { role: "tool", text: "cmd/server/main.go" },
     ]);
 
     const hub = new SessionHub({ dataDir: dir, pageSize: 2, maxPagesPerCall: 2 });
@@ -257,7 +268,9 @@ async function main(): Promise<void> {
 
     // Directory and file type filters plus facets
     assert.deepEqual(hub.listSessions({ days: null }).sessions.find((item) => item.agentId === "agent-a")!.fileTypes, ["conf", "ts"]);
-    assert.deepEqual(hub.listSessions({ days: null }).sessions.find((item) => item.agentId === "agent-b")!.fileTypes, ["md"]);
+    // Message text gives readme markdown; the tool call references a .go file even though no message mentions it.
+    assert.deepEqual(hub.listSessions({ days: null }).sessions.find((item) => item.agentId === "agent-b")!.fileTypes, ["go", "md"]);
+    assert.deepEqual(hub.search({ query: "sharedword", days: null, fileTypes: ["go"] }).sessions.map((s) => s.agentId), ["agent-b"]);
     assert.deepEqual(hub.search({ query: "sharedword", days: null, fileTypes: ["md"] }).sessions.map((s) => s.agentId), ["agent-b"]);
     assert.deepEqual(hub.search({ query: "sharedword", days: null, fileTypes: ["ts", "md"] }).sessions.map((s) => s.agentId).sort(), ["agent-a", "agent-b"]);
     assert.deepEqual(hub.search({ query: "sharedword", days: null, directories: ["/work/agent-a"] }).sessions.map((s) => s.agentId), ["agent-a"]);
@@ -271,7 +284,7 @@ async function main(): Promise<void> {
     assert.deepEqual(facets.directories.map((d) => d.key).sort(), ["/work/agent-a", "/work/agent-b"]);
     assert.ok(facets.directories.every((d) => d.sessionCount === 1));
     assert.equal(facets.directories.find((d) => d.key === "/work/agent-a")!.label, "/work/agent-a");
-    assert.deepEqual(facets.fileTypes.map((t) => t.type).sort(), ["conf", "md", "ts"]);
+    assert.deepEqual(facets.fileTypes.map((t) => t.type).sort(), ["conf", "go", "md", "ts"]);
     assert.equal(facets.fileTypes.find((t) => t.type === "ts")!.sessionCount, 1);
 
     // Favorites and note search

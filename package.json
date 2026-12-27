@@ -1,6 +1,6 @@
 {
   "name": "paseo-session-hub",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Paseo plugin: bookmarks, full-text search with time/project/directory/file-type filters, prompt snippets, and context forks",
   "files": [
     "paseo-plugin.json",

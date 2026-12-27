@@ -9,6 +9,7 @@ import {
   applyTailPage,
   collapseWhitespace,
   collectFileTypes,
+  collectToolFileTypes,
   DAY_MS,
   DEFAULT_SEARCH_DAYS,
   projectNameFromCwd,
@@ -89,7 +90,9 @@ interface AgentRecord {
   syncedArchivedAt: string | null;
   lastError: string | null;
   retryAfter: number | null;
-  /** Extensions of files mentioned in the session messages (recomputed from messages, not persisted semantics). */
+  /** Extensions found in tool calls of this session (persisted; unioned with message types). */
+  toolFileTypes: string[];
+  /** Extensions of files mentioned in the session messages or tool calls. */
   fileTypes: string[];
   messages: Msg[];
 }
@@ -248,6 +251,25 @@ function metaFromSnap(snap: AgentSnapshotLike) {
 
 type AgentMeta = ReturnType<typeof metaFromSnap>;
 
+function cleanStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const found = new Set<string>();
+  for (const item of value) {
+    if (typeof item === "string" && item.trim()) found.add(item.trim().toLowerCase());
+  }
+  return Array.from(found).sort();
+}
+
+function mergeFileTypes(messageTypes: string[], toolTypes: string[]): string[] {
+  return Array.from(new Set([...messageTypes, ...toolTypes])).sort();
+}
+
+function sameStringArray(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 function normalizeCursor(cursor: unknown): { seq: number; epoch?: string } | null {
   if (!cursor || typeof cursor !== "object") return null;
   const value = cursor as { seq?: unknown; epoch?: unknown };
@@ -265,6 +287,9 @@ function normalizeRecord(raw: Partial<AgentRecord> & { id: string }): AgentRecor
     }
   }
   messages.sort((a, b) => a.seq - b.seq);
+  const messageTypes = collectFileTypes(messages);
+  const hasToolFileTypes = Array.isArray(raw.toolFileTypes);
+  const toolFileTypes = hasToolFileTypes ? cleanStringArray(raw.toolFileTypes) : [];
   return {
     id: raw.id,
     title: raw.title ?? null,
@@ -278,15 +303,18 @@ function normalizeRecord(raw: Partial<AgentRecord> & { id: string }): AgentRecor
     updatedAt: raw.updatedAt ?? null,
     createdAt: raw.createdAt ?? null,
     lastUserMessageAt: raw.lastUserMessageAt ?? null,
-    epoch: raw.epoch ?? null,
-    maxSeq: typeof raw.maxSeq === "number" ? raw.maxSeq : 0,
-    fullyIndexed: raw.fullyIndexed === true,
-    olderCursor: normalizeCursor(raw.olderCursor),
+    // Older caches without toolFileTypes keep their messages but re-walk the timeline once so
+    // tool call file types (for example .go files opened by a tool) are collected.
+    epoch: hasToolFileTypes ? (raw.epoch ?? null) : null,
+    maxSeq: hasToolFileTypes && typeof raw.maxSeq === "number" ? raw.maxSeq : 0,
+    fullyIndexed: hasToolFileTypes && raw.fullyIndexed === true,
+    olderCursor: hasToolFileTypes ? normalizeCursor(raw.olderCursor) : null,
     syncedUpdatedAt: raw.syncedUpdatedAt ?? null,
     syncedArchivedAt: raw.syncedArchivedAt ?? null,
     lastError: raw.lastError ?? null,
     retryAfter: typeof raw.retryAfter === "number" ? raw.retryAfter : null,
-    fileTypes: collectFileTypes(messages),
+    toolFileTypes,
+    fileTypes: mergeFileTypes(messageTypes, toolFileTypes),
     messages,
   };
 }
@@ -745,6 +773,7 @@ export class SessionHub {
           syncedArchivedAt: null,
           lastError: null,
           retryAfter: null,
+          toolFileTypes: [],
           fileTypes: [],
           messages: [],
         };
@@ -838,25 +867,36 @@ export class SessionHub {
     const timeline = paseo.agents.ref(snap.id).timeline;
     let pages = 0;
     let changed = false;
+    const toolTypes = new Set<string>(rec.toolFileTypes);
     const tailRaw = await timeline.refetch({ direction: "tail", limit: this.pageSize });
     pages++;
     if (tailRaw?.error) throw new Error(typeof tailRaw.error === "string" ? tailRaw.error : "timeline error");
     const tail = applyTailPage(toSyncState(rec), tailRaw);
+    if (tail.reset) toolTypes.clear();
     applySyncState(rec, tail.state);
     if (tail.changed || tail.reset) changed = true;
+    collectToolFileTypes(tailRaw.entries, toolTypes);
 
     while (!rec.fullyIndexed && rec.olderCursor && pages < budgetPages && Date.now() < deadline) {
       const olderRaw = await timeline.refetch({ direction: "before", cursor: rec.olderCursor, limit: this.pageSize });
       pages++;
       if (olderRaw?.error) throw new Error(typeof olderRaw.error === "string" ? olderRaw.error : "timeline error");
       const older = applyOlderPage(toSyncState(rec), olderRaw);
+      if (older.restart) toolTypes.clear();
       applySyncState(rec, older.state);
       if (older.changed || older.restart) changed = true;
       if (older.restart) break;
+      collectToolFileTypes(olderRaw.entries, toolTypes);
     }
 
-    if (changed) rec.fileTypes = collectFileTypes(rec.messages);
+    const nextToolTypes = Array.from(toolTypes).sort();
+    const nextFileTypes = mergeFileTypes(collectFileTypes(rec.messages), nextToolTypes);
     let mutated = changed;
+    if (!sameStringArray(rec.toolFileTypes, nextToolTypes) || !sameStringArray(rec.fileTypes, nextFileTypes)) {
+      rec.toolFileTypes = nextToolTypes;
+      rec.fileTypes = nextFileTypes;
+      mutated = true;
+    }
     if (rec.fullyIndexed && !rec.olderCursor) {
       const nextUpdated = snap.updatedAt ?? null;
       const nextArchived = snap.archivedAt ?? null;
