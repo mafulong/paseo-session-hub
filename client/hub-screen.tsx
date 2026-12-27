@@ -1,5 +1,5 @@
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { FlatList, Icon, Loading, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { FlatList, Icon, Loading, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View, type TextStyle } from "react-native";
@@ -712,7 +712,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
         <View style={{ gap: 8 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Text style={{ width: 30, color: theme.colors.foregroundMuted, fontSize: small }}>时间</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ gap: 6, alignItems: "center" }}>
+              <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                 {DAY_OPTIONS.map((option) => (
                   <FilterChip
                     key={option.label}
@@ -723,11 +723,11 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
                     onPress={() => setDays(option.value)}
                   />
                 ))}
-              </ScrollView>
+              </View>
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Text style={{ width: 30, color: theme.colors.foregroundMuted, fontSize: small }}>项目</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ gap: 6, alignItems: "center" }}>
+              <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                 <FilterChip
                   label="全部"
                   active={selectedProjects.length === 0}
@@ -745,12 +745,12 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
                     onPress={() => toggleProject(project.key)}
                   />
                 ))}
-              </ScrollView>
+              </View>
             </View>
             {directoryOptions.length > 0 ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                 <Text style={{ width: 30, color: theme.colors.foregroundMuted, fontSize: small }}>目录</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ gap: 6, alignItems: "center" }}>
+                <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                   <FilterChip
                     label="全部"
                     active={selectedDirectories.length === 0}
@@ -768,13 +768,13 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
                       onPress={() => toggleDirectory(directory.key)}
                     />
                   ))}
-                </ScrollView>
+                </View>
               </View>
             ) : null}
             {fileTypeOptions.length > 0 ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                 <Text style={{ width: 30, color: theme.colors.foregroundMuted, fontSize: small }}>类型</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ gap: 6, alignItems: "center" }}>
+                <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                   <FilterChip
                     label="全部"
                     active={selectedFileTypes.length === 0}
@@ -792,7 +792,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
                       onPress={() => toggleFileType(option.type)}
                     />
                   ))}
-                </ScrollView>
+                </View>
               </View>
             ) : null}
         </View>
