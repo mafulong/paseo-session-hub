@@ -79,6 +79,36 @@ export const hubProjectsRpc = defineRpc({
   }),
 });
 
+export const hubTemplateSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  text: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export const hubTemplatesListRpc = defineRpc({
+  name: "hub.templates.list",
+  input: z.object({}),
+  output: z.object({ templates: z.array(hubTemplateSchema) }),
+});
+
+export const hubTemplateSaveRpc = defineRpc({
+  name: "hub.templates.save",
+  input: z.object({
+    id: z.string().min(1).nullable().optional(),
+    title: z.string().trim().min(1).max(80),
+    text: z.string().trim().min(1).max(5000),
+  }),
+  output: z.object({ template: hubTemplateSchema }),
+});
+
+export const hubTemplateRemoveRpc = defineRpc({
+  name: "hub.templates.remove",
+  input: z.object({ id: z.string().min(1) }),
+  output: z.object({ removed: z.boolean() }),
+});
+
 export const hubFavoritesListRpc = defineRpc({
   name: "hub.favorites.list",
   input: z.object({}),
@@ -126,5 +156,6 @@ export type HubMatch = z.infer<typeof hubMatchSchema>;
 export type HubSession = z.infer<typeof hubSessionSchema>;
 export type HubFavorite = z.infer<typeof hubFavoriteSchema>;
 export type HubProject = z.infer<typeof hubProjectsRpc.output>["projects"][number];
+export type HubTemplate = z.infer<typeof hubTemplateSchema>;
 export type HubSyncResult = z.infer<typeof hubSyncRpc.output>;
 export type HubStatusResult = z.infer<typeof hubStatusRpc.output>;

@@ -8,6 +8,9 @@ import {
   hubSearchRpc,
   hubStatusRpc,
   hubSyncRpc,
+  hubTemplateRemoveRpc,
+  hubTemplateSaveRpc,
+  hubTemplatesListRpc,
 } from "./shared/contracts";
 
 export default function contribute(server: PluginServerContext) {
@@ -16,6 +19,9 @@ export default function contribute(server: PluginServerContext) {
   server.handle(hubSearchRpc, (input) => hub.search(input));
   server.handle(hubFavoritesListRpc, () => ({ favorites: hub.listFavorites() }));
   server.handle(hubProjectsRpc, () => ({ projects: hub.projects() }));
+  server.handle(hubTemplatesListRpc, () => ({ templates: hub.listTemplates() }));
+  server.handle(hubTemplateSaveRpc, async ({ id, title, text }) => ({ template: await hub.saveTemplate({ id: id ?? null, title, text }) }));
+  server.handle(hubTemplateRemoveRpc, async ({ id }) => ({ removed: await hub.removeTemplate(id) }));
   server.handle(hubFavoriteSetRpc, async ({ agentId, note }) => ({ favorite: await hub.setFavorite(agentId, note) }));
   server.handle(hubFavoriteRemoveRpc, async ({ agentId }) => ({ removed: await hub.removeFavorite(agentId) }));
   server.handle(hubStatusRpc, () => hub.status());

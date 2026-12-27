@@ -1,6 +1,6 @@
 {
   "name": "paseo-session-hub",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Paseo plugin: bookmark sessions with notes and full-text search with time and project filters",
   "files": [
     "paseo-plugin.json",

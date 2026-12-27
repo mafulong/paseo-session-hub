@@ -1,7 +1,7 @@
 {
   "id": "session-hub",
   "name": "Session Hub",
-  "description": "Bookmark sessions with notes and full-text search all session content, filtered by time and project.",
+  "description": "Bookmark sessions with notes, search all session content with time and project filters, and insert saved prompt snippets.",
   "media": [
     "assets/screenshot-search.png"
   ],
@@ -11,7 +11,7 @@
   "translations": {
     "zh-CN": {
       "name": "会话收藏与搜索",
-      "description": "收藏并备注会话，全文搜索所有会话内容，可按时间和项目筛选并一键跳转"
+      "description": "收藏并备注会话，全文搜索所有会话内容并支持时间/项目筛选，还可维护常见文案一键插入输入框"
     }
   }
 }

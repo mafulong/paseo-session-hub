@@ -365,7 +365,7 @@ function progressText(progress: SyncProgress | null): string {
   return "已索引 " + progress.indexedAgents + "/" + progress.totalAgents + " 个会话 · " + progress.totalMessages + " 条消息";
 }
 
-export function HubScreen({ theme, layout, navigation }: PluginScreenProps) {
+export function HubScreen({ theme, layout, navigation, openScreen }: PluginScreenProps) {
   const [query, setQuery] = useState("");
   const debouncedQuery = useDebouncedValue(query, 220).trim();
   const [favoritesOnly, setFavoritesOnly] = useState(false);
@@ -562,6 +562,15 @@ export function HubScreen({ theme, layout, navigation }: PluginScreenProps) {
           >
             <Icon name="RefreshCw" size={12} color={theme.colors.foreground} />
             <Text style={{ color: theme.colors.foreground, fontSize: small }}>刷新索引</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="打开常见文案管理"
+            onPress={() => openScreen({ screenId: "templates" })}
+            style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8, backgroundColor: theme.colors.surface2 }}
+          >
+            <Icon name="FileText" size={12} color={theme.colors.foreground} />
+            <Text style={{ color: theme.colors.foreground, fontSize: small }}>文案</Text>
           </Pressable>
         </View>
         {searching ? (

@@ -318,7 +318,34 @@ async function main(): Promise<void> {
     assert.equal(await reloaded.removeFavorite("agent-c"), true);
     assert.equal(await reloaded.removeFavorite("agent-c"), false);
 
+    // Prompt templates: seeded default, validation, create, edit, delete and persistence
+    assert.deepEqual(reloaded.listTemplates().map((item) => item.title), ["代码 Review"]);
+    assert.equal(reloaded.listTemplates()[0]!.text, "代码review, 不要过度设计和改动，确保逻辑正确。");
+    await assert.rejects(() => reloaded.saveTemplate({ title: "   ", text: "x" }));
+    await assert.rejects(() => reloaded.saveTemplate({ title: "x", text: "   " }));
+    const createdTemplate = await reloaded.saveTemplate({ title: "总结变更", text: "概括这次改动并列出风险点" });
+    assert.ok(createdTemplate.id.length > 4);
+    assert.equal(createdTemplate.title, "总结变更");
+    const editedTemplate = await reloaded.saveTemplate({ id: createdTemplate.id, title: "总结变更 v2", text: "更新后的文案内容" });
+    assert.equal(editedTemplate.title, "总结变更 v2");
+    assert.equal(editedTemplate.text, "更新后的文案内容");
+    assert.equal(editedTemplate.createdAt, createdTemplate.createdAt);
+    assert.equal(editedTemplate.updatedAt >= createdTemplate.updatedAt, true);
+    assert.equal(reloaded.listTemplates().length, 2);
+    await assert.rejects(() => reloaded.saveTemplate({ id: "tpl_missing", title: "x", text: "y" }));
     await reloaded.close();
+    const templateHub = new SessionHub({ dataDir: dir, pageSize: 2, maxPagesPerCall: 2 });
+    assert.deepEqual(templateHub.listTemplates().map((item) => item.title), ["代码 Review", "总结变更 v2"]);
+    assert.equal(await templateHub.removeTemplate(createdTemplate.id), true);
+    assert.equal(await templateHub.removeTemplate(createdTemplate.id), false);
+    assert.equal(templateHub.listTemplates().length, 1);
+    assert.equal(await templateHub.removeTemplate(templateHub.listTemplates()[0]!.id), true);
+    assert.equal(templateHub.listTemplates().length, 0);
+    await templateHub.close();
+    // An explicitly empty template list must stay empty on reload instead of being re-seeded.
+    const emptyTemplateHub = new SessionHub({ dataDir: dir, pageSize: 2, maxPagesPerCall: 2 });
+    assert.equal(emptyTemplateHub.listTemplates().length, 0);
+    await emptyTemplateHub.close();
     console.log("hub tests passed");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -95,6 +96,22 @@ interface FavoriteRecord {
   createdAt: string;
   updatedAt: string;
   titleSnapshot: string | null;
+}
+
+export interface TemplateRecord {
+  id: string;
+  title: string;
+  text: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const DEFAULT_TEMPLATES: ReadonlyArray<{ title: string; text: string }> = [
+  { title: "代码 Review", text: "代码review, 不要过度设计和改动，确保逻辑正确。" },
+];
+
+function newTemplateId(): string {
+  return "tpl_" + randomUUID();
 }
 
 export interface FavoriteView {
@@ -306,10 +323,13 @@ function activityTimestamp(rec: AgentRecord): string | null {
 export class SessionHub {
   private readonly agents = new Map<string, AgentRecord>();
   private readonly favorites = new Map<string, FavoriteRecord>();
+  private readonly templates: TemplateRecord[] = [];
   private readonly dirty = new Set<string>();
   private readonly dataDir: string;
   private readonly indexPath: string;
   private readonly favoritesPath: string;
+  private readonly templatesPath: string;
+  private seededTemplates = false;
   private readonly pageSize: number;
   private readonly maxPagesPerCall: number;
   private syncChain: Promise<unknown> = Promise.resolve();
@@ -318,6 +338,7 @@ export class SessionHub {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private savePromise: Promise<void> | null = null;
   private favoriteWrites: Promise<unknown> = Promise.resolve();
+  private templateWrites: Promise<unknown> = Promise.resolve();
   private lastSyncAt: string | null = null;
   private closed = false;
 
@@ -325,10 +346,12 @@ export class SessionHub {
     this.dataDir = options.dataDir ?? path.join(resolvePaseoHome(), "plugin-data", PLUGIN_ID);
     this.indexPath = path.join(this.dataDir, "index.json");
     this.favoritesPath = path.join(this.dataDir, "favorites.json");
+    this.templatesPath = path.join(this.dataDir, "templates.json");
     this.pageSize = Math.max(1, options.pageSize ?? DEFAULT_PAGE_SIZE);
     this.maxPagesPerCall = Math.max(1, options.maxPagesPerCall ?? DEFAULT_MAX_PAGES_PER_CALL);
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.load();
+    if (this.seededTemplates) void this.queueTemplateWrite().catch(() => undefined);
   }
 
   private load(): void {
@@ -368,6 +391,38 @@ export class SessionHub {
     } catch (error) {
       // Missing favorites file: start empty. A corrupt one is preserved before it can be overwritten.
       if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") this.backupCorrupt(this.favoritesPath);
+    }
+    let templatesLoaded = false;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.templatesPath, "utf8")) as {
+        version?: number;
+        templates?: Array<Partial<TemplateRecord>>;
+      };
+      if (raw?.version === 1 && Array.isArray(raw.templates)) {
+        for (const item of raw.templates) {
+          if (!item || typeof item.title !== "string" || typeof item.text !== "string") continue;
+          if (!item.title.trim() || !item.text.trim()) continue;
+          const now = new Date().toISOString();
+          this.templates.push({
+            id: typeof item.id === "string" && item.id ? item.id : newTemplateId(),
+            title: item.title,
+            text: item.text,
+            createdAt: typeof item.createdAt === "string" ? item.createdAt : now,
+            updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : now,
+          });
+        }
+        templatesLoaded = true;
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") this.backupCorrupt(this.templatesPath);
+    }
+    if (!templatesLoaded) {
+      // First run (or a corrupt file that was just backed up): start with the starter template.
+      const now = new Date().toISOString();
+      for (const seed of DEFAULT_TEMPLATES) {
+        this.templates.push({ id: newTemplateId(), title: seed.title, text: seed.text, createdAt: now, updatedAt: now });
+      }
+      this.seededTemplates = true;
     }
   }
 
@@ -747,6 +802,45 @@ export class SessionHub {
     };
   }
 
+  private queueTemplateWrite(): Promise<void> {
+    const payload = JSON.stringify({ version: 1, savedAt: new Date().toISOString(), templates: this.templates });
+    const write = this.templateWrites.then(() => atomicWrite(this.templatesPath, payload));
+    this.templateWrites = write.catch(() => undefined);
+    return write;
+  }
+
+  listTemplates(): TemplateRecord[] {
+    return this.templates.slice();
+  }
+
+  async saveTemplate(input: { id?: string | null; title: string; text: string }): Promise<TemplateRecord> {
+    const title = input.title.trim();
+    const text = input.text.trim();
+    if (!title) throw new Error("文案标题不能为空");
+    if (!text) throw new Error("文案内容不能为空");
+    const now = new Date().toISOString();
+    let record: TemplateRecord;
+    if (input.id) {
+      const index = this.templates.findIndex((item) => item.id === input.id);
+      if (index < 0) throw new Error("文案不存在");
+      record = { ...this.templates[index]!, title, text, updatedAt: now };
+      this.templates[index] = record;
+    } else {
+      record = { id: newTemplateId(), title, text, createdAt: now, updatedAt: now };
+      this.templates.push(record);
+    }
+    await this.queueTemplateWrite();
+    return record;
+  }
+
+  async removeTemplate(id: string): Promise<boolean> {
+    const index = this.templates.findIndex((item) => item.id === id);
+    if (index < 0) return false;
+    this.templates.splice(index, 1);
+    await this.queueTemplateWrite();
+    return true;
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     if (this.saveTimer) {
@@ -766,6 +860,11 @@ export class SessionHub {
     }
     try {
       await this.favoriteWrites;
+    } catch {
+      // ignore
+    }
+    try {
+      await this.templateWrites;
     } catch {
       // ignore
     }
