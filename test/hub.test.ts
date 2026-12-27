@@ -1,0 +1,331 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { SessionHub, type AgentSnapshotLike, type PaseoLike } from "../server/hub";
+import type { RawTimelineEntry, TimelinePage } from "../server/core";
+
+const DAY_MS = 86400000;
+// Every message without an explicit timestamp is 10 days old, so default (3 day) and 7 day windows
+// exclude it while a 30 day window includes it.
+const OLD_BASE_MS = Date.now() - 10 * DAY_MS;
+
+interface FakeMessage {
+  seq: number;
+  role: "user" | "assistant";
+  text: string;
+  ts?: string;
+}
+
+function toRaw(list: FakeMessage[]): RawTimelineEntry[] {
+  return list.map((message) => ({
+    seqStart: message.seq,
+    seqEnd: message.seq,
+    timestamp: message.ts ?? new Date(OLD_BASE_MS + message.seq * 1000).toISOString(),
+    item: { type: message.role === "user" ? "user_message" : "assistant_message", text: message.text },
+  }));
+}
+
+class FakeTimeline {
+  epoch = "epoch-1";
+  entries: FakeMessage[] = [];
+  error: string | null = null;
+  nextReset = false;
+  nextGap = false;
+
+  setConversation(epoch: string, messages: Array<{ role: "user" | "assistant"; text: string; ts?: string }>): void {
+    this.epoch = epoch;
+    this.entries = messages.map((message, index) => ({
+      seq: index + 1,
+      role: message.role,
+      text: message.text,
+      ...(message.ts ? { ts: message.ts } : {}),
+    }));
+  }
+
+  append(role: "user" | "assistant", text: string, ts?: string): void {
+    const last = this.entries[this.entries.length - 1];
+    this.entries.push({ seq: (last?.seq ?? 0) + 1, role, text, ...(ts ? { ts } : {}) });
+  }
+
+  refetch(options?: unknown): Promise<TimelinePage> {
+    const opts = (options ?? {}) as { direction?: string; cursor?: { seq?: number } | null; limit?: number };
+    const limit = opts.limit && opts.limit > 0 ? opts.limit : 200;
+    const direction = opts.direction ?? "tail";
+    if (this.error) return Promise.resolve({ error: this.error });
+    const reset = this.nextReset;
+    const gap = this.nextGap;
+    this.nextReset = false;
+    this.nextGap = false;
+
+    if (direction === "tail") {
+      const slice = this.entries.slice(-limit);
+      const maxSeq = this.entries.length > 0 ? this.entries[this.entries.length - 1]!.seq : 0;
+      return Promise.resolve({
+        epoch: this.epoch,
+        entries: toRaw(slice),
+        hasOlder: this.entries.length > slice.length,
+        startCursor: slice.length > 0 ? { seq: slice[0]!.seq, epoch: this.epoch } : null,
+        window: { maxSeq },
+        reset,
+        gap,
+        staleCursor: false,
+        retirements: [],
+        error: null,
+      });
+    }
+
+    const cursorSeq = opts.cursor?.seq ?? 0;
+    const older = this.entries.filter((message) => message.seq < cursorSeq);
+    const slice = older.slice(-limit);
+    return Promise.resolve({
+      epoch: this.epoch,
+      entries: toRaw(slice),
+      hasOlder: older.length > slice.length,
+      startCursor: slice.length > 0 ? { seq: slice[0]!.seq, epoch: this.epoch } : null,
+      window: { maxSeq: this.entries.length > 0 ? this.entries[this.entries.length - 1]!.seq : 0 },
+      reset: false,
+      gap: false,
+      staleCursor: false,
+      retirements: [],
+      error: null,
+    });
+  }
+}
+
+class FakeHost implements PaseoLike {
+  readonly records = new Map<string, { snap: AgentSnapshotLike; timeline: FakeTimeline }>();
+
+  constructor() {
+    this.agents = {
+      list: async () => ({
+        entries: Array.from(this.records.values()).map((record) => ({
+          agent: { ...record.snap },
+          project: { projectKey: "pk-" + record.snap.id, projectName: "proj-" + record.snap.id },
+        })),
+        pageInfo: { hasMore: false, nextCursor: null },
+      }),
+      ref: (id: string) => {
+        const record = this.records.get(id);
+        if (!record) throw new Error("unknown agent " + id);
+        return { timeline: { refetch: (options?: unknown) => record.timeline.refetch(options) } };
+      },
+    };
+  }
+
+  readonly agents: PaseoLike["agents"];
+
+  addAgent(id: string, title: string, messages: Array<{ role: "user" | "assistant"; text: string; ts?: string }>): FakeTimeline {
+    const timeline = new FakeTimeline();
+    timeline.setConversation("epoch-1", messages);
+    this.records.set(id, {
+      snap: {
+        id,
+        title,
+        cwd: "/work/" + id,
+        workspaceId: "wks-" + id,
+        provider: "claude",
+        status: "idle",
+        archivedAt: null,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        lastUserMessageAt: null,
+      },
+      timeline,
+    });
+    return timeline;
+  }
+
+  touch(id: string, updatedAt: string): void {
+    const record = this.records.get(id);
+    if (record) record.snap.updatedAt = updatedAt;
+  }
+
+  removeAgent(id: string): void {
+    this.records.delete(id);
+  }
+}
+
+async function syncAll(host: FakeHost, hub: SessionHub, maxRounds = 60) {
+  let last = await hub.sync(host, { budgetMs: 5000 });
+  let rounds = 1;
+  while (last.pending > 0 && rounds < maxRounds) {
+    last = await hub.sync(host, { budgetMs: 5000 });
+    rounds++;
+  }
+  assert.equal(last.pending, 0, "sync did not settle after " + rounds + " rounds");
+  return last;
+}
+
+async function main(): Promise<void> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "session-hub-test-"));
+  try {
+    const host = new FakeHost();
+    const timelineA = host.addAgent("agent-a", "部署 Nginx 服务", [
+      { role: "user", text: "帮我部署这个服务到生产环境" },
+      { role: "assistant", text: "好的，先检查 Kubernetes 配置和 deployment 文件。" },
+      { role: "user", text: "记得备份数据库" },
+      { role: "assistant", text: "数据库备份脚本已生成，包含 mysqldump 命令" },
+      { role: "user", text: "最后跑一下测试" },
+      { role: "user", text: "共享关键词 sharedword 用于多项目过滤" },
+    ]);
+    host.addAgent("agent-b", "学习 Rust", [
+      { role: "user", text: "解释一下所有权" },
+      { role: "assistant", text: "所有权是 Rust 的核心概念。" },
+      { role: "user", text: "另一个 sharedword 仅用于过滤测试" },
+    ]);
+
+    const hub = new SessionHub({ dataDir: dir, pageSize: 2, maxPagesPerCall: 2 });
+    // tiny pages force multi-round backfill through several RPC-sized budgets
+    let out = await hub.sync(host, { budgetMs: 5000 });
+    assert.ok(out.pending > 0, "first small budget call should leave pending work");
+    out = await syncAll(host, hub);
+    assert.equal(out.totalAgents, 2);
+    assert.equal(out.indexedAgents, 2);
+    assert.equal(out.totalMessages, 9);
+
+    // Default search window is 3 days; every message is 10 days old, so nothing matches yet.
+    assert.equal(hub.search({ query: "数据库" }).totalSessions, 0);
+    // Without a time limit the indexed conversation is searchable.
+    const cn = hub.search({ query: "数据库", days: null });
+    assert.equal(cn.totalSessions, 1);
+    assert.equal(cn.sessions[0]!.agentId, "agent-a");
+    assert.equal(cn.sessions[0]!.project, "proj-agent-a");
+    const matched = cn.sessions[0]!.matches.find((m) => m.snippet.includes("数据库"));
+    assert.ok(matched, "expected a matching snippet");
+    for (const range of matched!.highlights) {
+      assert.equal(matched!.snippet.slice(range.start, range.end), "数据库");
+    }
+
+    // Time window boundaries: 7 days excludes the 10 day old session, 30 days includes it.
+    assert.equal(hub.search({ query: "数据库", days: 7 }).totalSessions, 0);
+    assert.equal(hub.search({ query: "数据库", days: 30 }).totalSessions, 1);
+
+    // Case-insensitive English and title matching
+    const kube = hub.search({ query: "kubernetes", days: null });
+    assert.equal(kube.totalSessions, 1);
+    assert.equal(kube.sessions[0]!.agentId, "agent-a");
+    const nginx = hub.search({ query: "NGINX", days: null });
+    assert.equal(nginx.totalSessions, 1);
+    assert.equal(nginx.sessions[0]!.titleMatched, true);
+
+    // Terms are ANDed across the whole session
+    assert.equal(hub.search({ query: "所有权 核心", days: null }).totalSessions, 1);
+    assert.equal(hub.search({ query: "所有权 mysqldump", days: null }).totalSessions, 0);
+
+    // Project filter: no selection includes both, one key keeps one, several keys keep both.
+    assert.equal(hub.search({ query: "sharedword", days: null }).totalSessions, 2);
+    const onlyA = hub.search({ query: "sharedword", days: null, projects: ["pk-agent-a"] });
+    assert.equal(onlyA.totalSessions, 1);
+    assert.equal(onlyA.sessions[0]!.agentId, "agent-a");
+    const onlyB = hub.search({ query: "sharedword", days: null, projects: ["pk-agent-b"] });
+    assert.equal(onlyB.totalSessions, 1);
+    assert.equal(onlyB.sessions[0]!.agentId, "agent-b");
+    assert.equal(hub.search({ query: "sharedword", days: null, projects: ["pk-agent-a", "pk-agent-b"] }).totalSessions, 2);
+    assert.equal(hub.search({ query: "sharedword", days: null, projects: ["pk-agent-a", "pk-agent-c"] }).totalSessions, 1);
+    assert.equal(hub.search({ query: "sharedword", days: null, projects: ["pk-agent-c"] }).totalSessions, 0);
+    const projects = hub.projects();
+    assert.deepEqual(projects.map((project) => project.key).sort(), ["pk-agent-a", "pk-agent-b"]);
+    assert.equal(projects.find((project) => project.key === "pk-agent-a")!.sessionCount, 1);
+    assert.ok(projects.find((project) => project.key === "pk-agent-a")!.lastActiveAt! > projects.find((project) => project.key === "pk-agent-b")!.lastActiveAt!);
+
+    // Favorites and note search
+    const saved = await hub.setFavorite("agent-a", "上线部署方案");
+    assert.equal(saved.note, "上线部署方案");
+    assert.equal(saved.title, "部署 Nginx 服务");
+    assert.equal(saved.project, "proj-agent-a");
+    assert.equal(saved.messageCount, 6);
+    assert.equal(hub.listFavorites().length, 1);
+    const noteHit = hub.search({ query: "上线部署", days: null });
+    assert.equal(noteHit.totalSessions, 1);
+    assert.equal(noteHit.sessions[0]!.favorited, true);
+    assert.equal(hub.search({ query: "rust", favoritesOnly: true, days: null }).totalSessions, 0);
+    assert.equal(hub.search({ query: "nginx", favoritesOnly: true, days: null }).totalSessions, 1);
+
+    // Incremental update with a recent message: only the new message is added, and the session
+    // now falls inside the default 3 day window for all of its messages.
+    const oneHourAgo = new Date(Date.now() - 3600000).toISOString();
+    timelineA.append("assistant", "这是增量追加的消息，含有关键词 zonkify", oneHourAgo);
+    host.touch("agent-a", new Date().toISOString());
+    out = await syncAll(host, hub);
+    assert.equal(out.totalMessages, 10);
+    assert.equal(hub.search({ query: "zonkify" }).totalSessions, 1);
+    assert.equal(hub.search({ query: "数据库" }).totalSessions, 1);
+    // The 10 day old agent-b session stays outside the default window until it is widened.
+    assert.equal(hub.search({ query: "所有权" }).totalSessions, 0);
+    assert.equal(hub.search({ query: "所有权", days: 7 }).totalSessions, 0);
+    assert.equal(hub.search({ query: "所有权", days: 30 }).totalSessions, 1);
+    // Project filter combines with the time window.
+    assert.equal(hub.search({ query: "sharedword" }).totalSessions, 1);
+    assert.equal(hub.search({ query: "sharedword", projects: ["pk-agent-b"] }).totalSessions, 0);
+    assert.equal(hub.search({ query: "sharedword", projects: ["pk-agent-b"], days: 30 }).totalSessions, 1);
+
+    // Persistence across reload
+    await hub.close();
+    const reloaded = new SessionHub({ dataDir: dir, pageSize: 2, maxPagesPerCall: 2 });
+    assert.equal(reloaded.search({ query: "zonkify" }).totalSessions, 1);
+    assert.equal(reloaded.listFavorites().length, 1);
+    assert.equal(reloaded.listFavorites()[0]!.note, "上线部署方案");
+    assert.equal(reloaded.status().totalMessages, 10);
+    assert.deepEqual(reloaded.projects().map((project) => project.key).sort(), ["pk-agent-a", "pk-agent-b"]);
+    // Unchanged agents need no work after reload
+    const idle = await reloaded.sync(host, { budgetMs: 5000 });
+    assert.equal(idle.pending, 0);
+
+    // Epoch change rebuilds that session
+    const timelineB = host.records.get("agent-b")!.timeline;
+    timelineB.setConversation("epoch-2", [{ role: "user", text: "完全新的对话 quuxword" }]);
+    host.touch("agent-b", "2026-01-03T00:00:00.000Z");
+    await syncAll(host, reloaded);
+    assert.equal(reloaded.search({ query: "所有权", days: null }).totalSessions, 0);
+    assert.equal(reloaded.search({ query: "quuxword", days: null }).totalSessions, 1);
+    assert.equal(reloaded.search({ query: "quuxword" }).totalSessions, 0);
+
+    // Rewind within the same epoch (smaller window) rebuilds that session
+    const timelineC = host.addAgent("agent-c", "回滚测试", [
+      { role: "user", text: "第一条内容" },
+      { role: "assistant", text: "第二条内容 oldtoken" },
+    ]);
+    await syncAll(host, reloaded);
+    assert.equal(reloaded.search({ query: "oldtoken", days: null }).totalSessions, 1);
+    timelineC.entries = timelineC.entries.slice(0, 1);
+    host.touch("agent-c", "2026-01-04T00:00:00.000Z");
+    await syncAll(host, reloaded);
+    assert.equal(reloaded.search({ query: "oldtoken", days: null }).totalSessions, 0);
+    assert.equal(reloaded.search({ query: "第一条内容", days: null }).totalSessions, 1);
+
+    // An explicit reset flag rebuilds too
+    timelineC.append("assistant", "第三条 resetmarker");
+    host.touch("agent-c", "2026-01-05T00:00:00.000Z");
+    await syncAll(host, reloaded);
+    assert.equal(reloaded.search({ query: "resetmarker", days: null }).totalSessions, 1);
+    timelineC.nextReset = true;
+    timelineC.entries = [{ seq: 1, role: "assistant", text: "重置之后的内容 onlyafterreset" }];
+    host.touch("agent-c", "2026-01-06T00:00:00.000Z");
+    await syncAll(host, reloaded);
+    assert.equal(reloaded.search({ query: "resetmarker", days: null }).totalSessions, 0);
+    assert.equal(reloaded.search({ query: "onlyafterreset", days: null }).totalSessions, 1);
+
+    // Removed agents disappear from search; favorites for removed agents stay readable
+    host.removeAgent("agent-c");
+    await syncAll(host, reloaded);
+    assert.equal(reloaded.search({ query: "onlyafterreset", days: null }).totalSessions, 0);
+    assert.equal(reloaded.projects().some((project) => project.key === "pk-agent-c"), false);
+    await reloaded.setFavorite("agent-c", "已删除会话的备注");
+    const ghost = reloaded.listFavorites().find((favorite) => favorite.agentId === "agent-c");
+    assert.ok(ghost);
+    assert.equal(ghost!.note, "已删除会话的备注");
+    assert.equal(await reloaded.removeFavorite("agent-c"), true);
+    assert.equal(await reloaded.removeFavorite("agent-c"), false);
+
+    await reloaded.close();
+    console.log("hub tests passed");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

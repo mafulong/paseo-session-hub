@@ -1,0 +1,17 @@
+{
+  "id": "session-hub",
+  "name": "Session Hub",
+  "description": "Bookmark sessions with notes and full-text search all session content, filtered by time and project.",
+  "media": [
+    "assets/screenshot-search.png"
+  ],
+  "requirements": {
+    "paseo": ">=0.22.4"
+  },
+  "translations": {
+    "zh-CN": {
+      "name": "会话收藏与搜索",
+      "description": "收藏并备注会话，全文搜索所有会话内容，可按时间和项目筛选并一键跳转"
+    }
+  }
+}

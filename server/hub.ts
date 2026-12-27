@@ -1,0 +1,773 @@
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import {
+  applyOlderPage,
+  applyTailPage,
+  collapseWhitespace,
+  DAY_MS,
+  DEFAULT_SEARCH_DAYS,
+  projectNameFromCwd,
+  searchDocs,
+  type IndexedMessage,
+  type RawTimelineEntry,
+  type SyncState,
+  type TimelinePage,
+} from "./core";
+
+export const PLUGIN_ID = "session-hub";
+const DEFAULT_PAGE_SIZE = 300;
+const DEFAULT_MAX_PAGES_PER_CALL = 6;
+const MAX_AGENT_LIST_PAGES = 20;
+const ERROR_BACKOFF_MS = 15000;
+
+export interface AgentSnapshotLike {
+  id: string;
+  title?: string | null;
+  cwd?: string | null;
+  workspaceId?: string | null;
+  provider?: string | null;
+  status?: string | null;
+  archivedAt?: string | null;
+  updatedAt?: string | null;
+  createdAt?: string | null;
+  lastUserMessageAt?: string | null;
+}
+
+export interface ProjectSnapshotLike {
+  projectKey?: string | null;
+  projectName?: string | null;
+}
+
+export interface AgentListEntryLike {
+  agent: AgentSnapshotLike;
+  project?: ProjectSnapshotLike | null;
+}
+
+export interface PaseoLike {
+  agents: {
+    list(options?: unknown): Promise<{
+      entries: AgentListEntryLike[];
+      pageInfo?: { hasMore?: boolean; nextCursor?: string | null } | null;
+    }>;
+    ref(id: string): { timeline: { refetch(options?: unknown): Promise<TimelinePage> } };
+  };
+}
+
+export interface HubOptions {
+  dataDir?: string;
+  pageSize?: number;
+  maxPagesPerCall?: number;
+}
+
+interface Msg extends IndexedMessage {
+  lower: string;
+}
+
+interface AgentRecord {
+  id: string;
+  title: string | null;
+  cwd: string | null;
+  projectKey: string | null;
+  projectName: string | null;
+  workspaceId: string | null;
+  provider: string | null;
+  status: string | null;
+  archivedAt: string | null;
+  updatedAt: string | null;
+  createdAt: string | null;
+  lastUserMessageAt: string | null;
+  epoch: string | null;
+  maxSeq: number;
+  fullyIndexed: boolean;
+  olderCursor: { seq: number; epoch?: string } | null;
+  syncedUpdatedAt: string | null;
+  syncedArchivedAt: string | null;
+  lastError: string | null;
+  retryAfter: number | null;
+  messages: Msg[];
+}
+
+interface FavoriteRecord {
+  agentId: string;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+  titleSnapshot: string | null;
+}
+
+export interface FavoriteView {
+  agentId: string;
+  title: string;
+  cwd: string | null;
+  project: string;
+  provider: string | null;
+  status: string | null;
+  archived: boolean;
+  updatedAt: string | null;
+  note: string;
+  favoritedAt: string;
+  messageCount: number;
+  lastUserMessageAt: string | null;
+}
+
+export interface SyncOutcome {
+  pending: number;
+  totalAgents: number;
+  indexedAgents: number;
+  totalMessages: number;
+  changed: boolean;
+}
+
+export interface HubStats {
+  totalAgents: number;
+  indexedAgents: number;
+  totalMessages: number;
+  pending: number;
+  syncing: boolean;
+  lastSyncAt: string | null;
+}
+
+export interface SearchInput {
+  query: string;
+  favoritesOnly?: boolean;
+  limit?: number;
+  /** Days back to filter by session activity. Undefined uses the default (3), null means no time limit. */
+  days?: number | null;
+  /** Project keys to include. Empty or omitted includes every project. */
+  projects?: string[];
+}
+
+export interface ProjectView {
+  key: string;
+  name: string;
+  cwd: string | null;
+  sessionCount: number;
+  lastActiveAt: string | null;
+}
+
+export interface SearchOutput {
+  query: string;
+  terms: string[];
+  totalSessions: number;
+  tookMs: number;
+  sessions: import("./core").SearchSessionHit[];
+}
+
+function resolvePaseoHome(): string {
+  const fromEnv = process.env.PASEO_HOME?.trim();
+  if (fromEnv) return fromEnv;
+  return path.join(os.homedir(), ".paseo");
+}
+
+function metaFromSnap(snap: AgentSnapshotLike) {
+  const title = typeof snap.title === "string" && snap.title.trim() ? snap.title.trim() : null;
+  return {
+    title,
+    cwd: snap.cwd ?? null,
+    workspaceId: snap.workspaceId ?? null,
+    provider: snap.provider ?? null,
+    status: snap.status ?? null,
+    archivedAt: snap.archivedAt ?? null,
+    updatedAt: snap.updatedAt ?? null,
+    createdAt: snap.createdAt ?? null,
+    lastUserMessageAt: snap.lastUserMessageAt ?? null,
+  };
+}
+
+type AgentMeta = ReturnType<typeof metaFromSnap>;
+
+function normalizeCursor(cursor: unknown): { seq: number; epoch?: string } | null {
+  if (!cursor || typeof cursor !== "object") return null;
+  const value = cursor as { seq?: unknown; epoch?: unknown };
+  if (typeof value.seq !== "number") return null;
+  return typeof value.epoch === "string" ? { seq: value.seq, epoch: value.epoch } : { seq: value.seq };
+}
+
+function normalizeRecord(raw: Partial<AgentRecord> & { id: string }): AgentRecord {
+  const messages: Msg[] = [];
+  if (Array.isArray(raw.messages)) {
+    for (const item of raw.messages) {
+      if (!item || typeof item.seq !== "number" || typeof item.text !== "string") continue;
+      if (item.role !== "user" && item.role !== "assistant") continue;
+      messages.push({ seq: item.seq, role: item.role, text: item.text, ts: item.ts ?? null, lower: item.text.toLowerCase() });
+    }
+  }
+  messages.sort((a, b) => a.seq - b.seq);
+  return {
+    id: raw.id,
+    title: raw.title ?? null,
+    cwd: raw.cwd ?? null,
+    projectKey: raw.projectKey ?? null,
+    projectName: raw.projectName ?? null,
+    workspaceId: raw.workspaceId ?? null,
+    provider: raw.provider ?? null,
+    status: raw.status ?? null,
+    archivedAt: raw.archivedAt ?? null,
+    updatedAt: raw.updatedAt ?? null,
+    createdAt: raw.createdAt ?? null,
+    lastUserMessageAt: raw.lastUserMessageAt ?? null,
+    epoch: raw.epoch ?? null,
+    maxSeq: typeof raw.maxSeq === "number" ? raw.maxSeq : 0,
+    fullyIndexed: raw.fullyIndexed === true,
+    olderCursor: normalizeCursor(raw.olderCursor),
+    syncedUpdatedAt: raw.syncedUpdatedAt ?? null,
+    syncedArchivedAt: raw.syncedArchivedAt ?? null,
+    lastError: raw.lastError ?? null,
+    retryAfter: typeof raw.retryAfter === "number" ? raw.retryAfter : null,
+    messages,
+  };
+}
+
+async function atomicWrite(file: string, data: string): Promise<void> {
+  const tmp = file + "." + process.pid + "." + Math.random().toString(36).slice(2) + ".tmp";
+  await fsp.writeFile(tmp, data, "utf8");
+  await fsp.rename(tmp, file);
+}
+
+function ensureLower(messages: IndexedMessage[]): Msg[] {
+  const output: Msg[] = new Array(messages.length);
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i]!;
+    const existing = (message as Msg).lower;
+    output[i] = typeof existing === "string" ? (message as Msg) : { ...message, lower: message.text.toLowerCase() };
+  }
+  return output;
+}
+
+function toSyncState(rec: AgentRecord): SyncState {
+  return {
+    epoch: rec.epoch,
+    maxSeq: rec.maxSeq,
+    fullyIndexed: rec.fullyIndexed,
+    olderCursor: rec.olderCursor,
+    messages: rec.messages,
+  };
+}
+
+function applySyncState(rec: AgentRecord, state: SyncState): void {
+  rec.epoch = state.epoch;
+  rec.maxSeq = state.maxSeq;
+  rec.fullyIndexed = state.fullyIndexed;
+  rec.olderCursor = state.olderCursor;
+  rec.messages = ensureLower(state.messages);
+}
+
+function compareIsoDesc(a: string | null, b: string | null): number {
+  const av = a ?? "";
+  const bv = b ?? "";
+  if (av === bv) return 0;
+  return av < bv ? 1 : -1;
+}
+
+function firstUserText(rec: AgentRecord): string {
+  for (const message of rec.messages) {
+    if (message.role === "user") {
+      const text = collapseWhitespace(message.text).slice(0, 72);
+      if (text) return text;
+    }
+  }
+  return "";
+}
+
+function displayTitle(rec: AgentRecord): string {
+  return rec.title?.trim() || firstUserText(rec) || "未命名会话";
+}
+
+function projectKeyOf(rec: AgentRecord): string | null {
+  if (rec.projectKey && rec.projectKey.trim()) return rec.projectKey;
+  if (rec.cwd && rec.cwd.trim()) return "cwd:" + rec.cwd;
+  return null;
+}
+
+function projectNameOf(rec: AgentRecord): string {
+  const fromProject = rec.projectName?.trim();
+  if (fromProject) return fromProject;
+  return projectNameFromCwd(rec.cwd) || "未知项目";
+}
+
+/** Latest message timestamp, falling back to lastUserMessageAt and then updatedAt. */
+function activityTimestamp(rec: AgentRecord): string | null {
+  let best: string | null = null;
+  let bestMs = -Infinity;
+  for (const message of rec.messages) {
+    if (!message.ts) continue;
+    const time = Date.parse(message.ts);
+    if (Number.isFinite(time) && time > bestMs) {
+      bestMs = time;
+      best = message.ts;
+    }
+  }
+  if (best) return best;
+  return rec.lastUserMessageAt ?? rec.updatedAt ?? null;
+}
+
+export class SessionHub {
+  private readonly agents = new Map<string, AgentRecord>();
+  private readonly favorites = new Map<string, FavoriteRecord>();
+  private readonly dirty = new Set<string>();
+  private readonly dataDir: string;
+  private readonly indexPath: string;
+  private readonly favoritesPath: string;
+  private readonly pageSize: number;
+  private readonly maxPagesPerCall: number;
+  private syncChain: Promise<unknown> = Promise.resolve();
+  private inFlightSyncs = 0;
+  private saveDirty = false;
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private savePromise: Promise<void> | null = null;
+  private favoriteWrites: Promise<unknown> = Promise.resolve();
+  private lastSyncAt: string | null = null;
+  private closed = false;
+
+  constructor(options: HubOptions = {}) {
+    this.dataDir = options.dataDir ?? path.join(resolvePaseoHome(), "plugin-data", PLUGIN_ID);
+    this.indexPath = path.join(this.dataDir, "index.json");
+    this.favoritesPath = path.join(this.dataDir, "favorites.json");
+    this.pageSize = Math.max(1, options.pageSize ?? DEFAULT_PAGE_SIZE);
+    this.maxPagesPerCall = Math.max(1, options.maxPagesPerCall ?? DEFAULT_MAX_PAGES_PER_CALL);
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    this.load();
+  }
+
+  private load(): void {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.indexPath, "utf8")) as {
+        version?: number;
+        agents?: Record<string, Partial<AgentRecord> & { id: string }>;
+      };
+      if (raw?.version === 1 && raw.agents && typeof raw.agents === "object") {
+        for (const [id, record] of Object.entries(raw.agents)) {
+          if (!record || record.id !== id) continue;
+          this.agents.set(id, normalizeRecord(record));
+        }
+      }
+    } catch (error) {
+      // Missing index: start empty. A corrupt one is preserved for inspection before rebuilding.
+      if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") this.backupCorrupt(this.indexPath);
+    }
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.favoritesPath, "utf8")) as {
+        version?: number;
+        favorites?: Record<string, Partial<FavoriteRecord>>;
+      };
+      if (raw?.version === 1 && raw.favorites && typeof raw.favorites === "object") {
+        for (const [id, favorite] of Object.entries(raw.favorites)) {
+          if (!favorite || typeof favorite.note !== "string") continue;
+          const now = new Date().toISOString();
+          this.favorites.set(id, {
+            agentId: id,
+            note: favorite.note,
+            createdAt: favorite.createdAt ?? now,
+            updatedAt: favorite.updatedAt ?? now,
+            titleSnapshot: favorite.titleSnapshot ?? null,
+          });
+        }
+      }
+    } catch (error) {
+      // Missing favorites file: start empty. A corrupt one is preserved before it can be overwritten.
+      if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") this.backupCorrupt(this.favoritesPath);
+    }
+  }
+
+  private backupCorrupt(file: string): void {
+    try {
+      fs.renameSync(file, file + ".corrupt-" + Date.now());
+    } catch {
+      // Best effort only; the plugin still starts with an empty store.
+    }
+  }
+
+  private serializeIndex(): string {
+    const agents: Record<string, unknown> = {};
+    for (const [id, record] of this.agents) {
+      agents[id] = {
+        ...record,
+        messages: record.messages.map((message) => ({ seq: message.seq, role: message.role, text: message.text, ts: message.ts })),
+      };
+    }
+    return JSON.stringify({ version: 1, savedAt: new Date().toISOString(), agents });
+  }
+
+  private scheduleSave(): void {
+    if (this.closed) return;
+    this.saveDirty = true;
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      void this.flushIndex();
+    }, 800);
+  }
+
+  private flushIndex(): Promise<void> {
+    if (this.savePromise) return this.savePromise;
+    const run = (async () => {
+      while (this.saveDirty) {
+        this.saveDirty = false;
+        try {
+          await atomicWrite(this.indexPath, this.serializeIndex());
+        } catch (error) {
+          this.saveDirty = true;
+          console.error("[session-hub] failed to save index", error);
+          break;
+        }
+      }
+    })();
+    this.savePromise = run.finally(() => {
+      this.savePromise = null;
+    });
+    return this.savePromise;
+  }
+
+  private queueFavoriteWrite(): Promise<void> {
+    const payload = JSON.stringify({ version: 1, savedAt: new Date().toISOString(), favorites: Object.fromEntries(this.favorites) });
+    const write = this.favoriteWrites.then(() => atomicWrite(this.favoritesPath, payload));
+    this.favoriteWrites = write.catch(() => undefined);
+    return write;
+  }
+
+  markDirty(agentId: string): void {
+    if (agentId) this.dirty.add(agentId);
+  }
+
+  private needsWork(rec: AgentRecord): boolean {
+    if (rec.retryAfter && Date.now() < rec.retryAfter) return false;
+    return (
+      rec.syncedUpdatedAt !== rec.updatedAt ||
+      rec.syncedArchivedAt !== rec.archivedAt ||
+      !rec.fullyIndexed ||
+      rec.olderCursor !== null ||
+      this.dirty.has(rec.id)
+    );
+  }
+
+  private async fetchAgents(paseo: PaseoLike): Promise<{ entries: AgentListEntryLike[]; truncated: boolean }> {
+    const entries: AgentListEntryLike[] = [];
+    let cursor: string | undefined;
+    let truncated = false;
+    for (let page = 0; page < MAX_AGENT_LIST_PAGES; page++) {
+      const result = await paseo.agents.list({
+        filter: { includeArchived: true },
+        includeBackground: true,
+        page: { limit: 200, ...(cursor ? { cursor } : {}) },
+      });
+      for (const entry of result.entries ?? []) {
+        if (entry?.agent?.id) entries.push(entry);
+      }
+      const pageInfo = result.pageInfo;
+      if (!pageInfo?.hasMore || !pageInfo.nextCursor || pageInfo.nextCursor === cursor) break;
+      if (page === MAX_AGENT_LIST_PAGES - 1) truncated = true;
+      cursor = pageInfo.nextCursor;
+    }
+    return { entries, truncated };
+  }
+
+  sync(paseo: PaseoLike, options: { budgetMs?: number } = {}): Promise<SyncOutcome> {
+    const budgetMs = Math.min(5000, Math.max(50, options.budgetMs ?? 1200));
+    this.inFlightSyncs++;
+    const run = () => this.runSync(paseo, budgetMs).finally(() => {
+      this.inFlightSyncs--;
+    });
+    const next = this.syncChain.then(run, run);
+    this.syncChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  private async runSync(paseo: PaseoLike, budgetMs: number): Promise<SyncOutcome> {
+    if (this.closed) return this.outcome(false);
+    const started = Date.now();
+    const deadline = started + budgetMs;
+    let changed = false;
+    const { entries, truncated } = await this.fetchAgents(paseo);
+
+    const snapById = new Map<string, AgentSnapshotLike>();
+    for (const entry of entries) {
+      const snap = entry.agent;
+      if (!snap?.id) continue;
+      snapById.set(snap.id, snap);
+      const meta = metaFromSnap(snap);
+      const projectKey = entry.project?.projectKey ?? null;
+      const projectName = entry.project?.projectName ?? null;
+      let rec = this.agents.get(snap.id);
+      if (!rec) {
+        rec = {
+          id: snap.id,
+          ...meta,
+          projectKey,
+          projectName,
+          epoch: null,
+          maxSeq: 0,
+          fullyIndexed: false,
+          olderCursor: null,
+          syncedUpdatedAt: null,
+          syncedArchivedAt: null,
+          lastError: null,
+          retryAfter: null,
+          messages: [],
+        };
+        this.agents.set(snap.id, rec);
+        this.dirty.add(snap.id);
+        changed = true;
+      } else {
+        for (const key of Object.keys(meta) as Array<keyof AgentMeta>) {
+          if (rec[key] !== meta[key]) {
+            (rec as unknown as Record<string, unknown>)[key] = meta[key];
+            changed = true;
+          }
+        }
+        if (rec.projectKey !== projectKey) {
+          rec.projectKey = projectKey;
+          changed = true;
+        }
+        if (rec.projectName !== projectName) {
+          rec.projectName = projectName;
+          changed = true;
+        }
+      }
+    }
+    // A truncated agent list could omit real sessions, so only remove absent agents from a full list.
+    if (!truncated) {
+      for (const id of Array.from(this.agents.keys())) {
+        if (!snapById.has(id)) {
+          this.agents.delete(id);
+          this.dirty.delete(id);
+          changed = true;
+        }
+      }
+    }
+
+    const candidates = Array.from(this.agents.values())
+      .filter((rec) => this.needsWork(rec))
+      .sort((a, b) => {
+        const dirtyA = this.dirty.has(a.id) ? 0 : 1;
+        const dirtyB = this.dirty.has(b.id) ? 0 : 1;
+        if (dirtyA !== dirtyB) return dirtyA - dirtyB;
+        const freshA = a.fullyIndexed ? 1 : 0;
+        const freshB = b.fullyIndexed ? 1 : 0;
+        if (freshA !== freshB) return freshA - freshB;
+        return compareIsoDesc(a.updatedAt, b.updatedAt);
+      });
+
+    let pagesFetched = 0;
+    let totalChanged = changed;
+    for (const rec of candidates) {
+      if (pagesFetched > 0 && Date.now() >= deadline) break;
+      if (pagesFetched >= this.maxPagesPerCall) break;
+      const snap = snapById.get(rec.id);
+      if (!snap) continue;
+      try {
+        const result = await this.pullAgent(paseo, snap, rec, deadline, this.maxPagesPerCall - pagesFetched);
+        pagesFetched += result.pages;
+        rec.lastError = null;
+        rec.retryAfter = null;
+        if (result.changed || result.pages > 0) totalChanged = true;
+      } catch (error) {
+        rec.lastError = error instanceof Error ? error.message : String(error);
+        rec.retryAfter = Date.now() + ERROR_BACKOFF_MS;
+        console.error("[session-hub] index agent " + rec.id + " failed: " + rec.lastError);
+      }
+    }
+
+    this.lastSyncAt = new Date().toISOString();
+    if (totalChanged) this.scheduleSave();
+    return this.outcome(totalChanged);
+  }
+
+  private async pullAgent(
+    paseo: PaseoLike,
+    snap: AgentSnapshotLike,
+    rec: AgentRecord,
+    deadline: number,
+    budgetPages: number,
+  ): Promise<{ pages: number; changed: boolean }> {
+    const timeline = paseo.agents.ref(snap.id).timeline;
+    let pages = 0;
+    let changed = false;
+    const tailRaw = await timeline.refetch({ direction: "tail", limit: this.pageSize });
+    pages++;
+    if (tailRaw?.error) throw new Error(typeof tailRaw.error === "string" ? tailRaw.error : "timeline error");
+    const tail = applyTailPage(toSyncState(rec), tailRaw);
+    applySyncState(rec, tail.state);
+    if (tail.changed || tail.reset) changed = true;
+
+    while (!rec.fullyIndexed && rec.olderCursor && pages < budgetPages && Date.now() < deadline) {
+      const olderRaw = await timeline.refetch({ direction: "before", cursor: rec.olderCursor, limit: this.pageSize });
+      pages++;
+      if (olderRaw?.error) throw new Error(typeof olderRaw.error === "string" ? olderRaw.error : "timeline error");
+      const older = applyOlderPage(toSyncState(rec), olderRaw);
+      applySyncState(rec, older.state);
+      if (older.changed || older.restart) changed = true;
+      if (older.restart) break;
+    }
+
+    if (rec.fullyIndexed && !rec.olderCursor) {
+      rec.syncedUpdatedAt = snap.updatedAt ?? null;
+      rec.syncedArchivedAt = snap.archivedAt ?? null;
+      rec.retryAfter = null;
+      this.dirty.delete(rec.id);
+    }
+    return { pages, changed };
+  }
+
+  private outcome(changed: boolean): SyncOutcome {
+    const stats = this.status();
+    return {
+      pending: stats.pending,
+      totalAgents: stats.totalAgents,
+      indexedAgents: stats.indexedAgents,
+      totalMessages: stats.totalMessages,
+      changed,
+    };
+  }
+
+  status(): HubStats {
+    const list = Array.from(this.agents.values());
+    let pending = 0;
+    let indexedAgents = 0;
+    let totalMessages = 0;
+    for (const rec of list) {
+      if (this.needsWork(rec)) pending++;
+      if (rec.fullyIndexed && !rec.olderCursor) indexedAgents++;
+      totalMessages += rec.messages.length;
+    }
+    return { totalAgents: list.length, indexedAgents, totalMessages, pending, syncing: this.inFlightSyncs > 0, lastSyncAt: this.lastSyncAt };
+  }
+
+  private favoriteView(favorite: FavoriteRecord): FavoriteView {
+    const rec = this.agents.get(favorite.agentId);
+    return {
+      agentId: favorite.agentId,
+      title: rec ? displayTitle(rec) : favorite.titleSnapshot?.trim() || "未命名会话",
+      cwd: rec?.cwd ?? null,
+      project: rec ? projectNameOf(rec) : "",
+      provider: rec?.provider ?? null,
+      status: rec?.status ?? null,
+      archived: Boolean(rec?.archivedAt),
+      updatedAt: rec?.updatedAt ?? null,
+      note: favorite.note,
+      favoritedAt: favorite.createdAt,
+      messageCount: rec?.messages.length ?? 0,
+      lastUserMessageAt: rec?.lastUserMessageAt ?? null,
+    };
+  }
+
+  listFavorites(): FavoriteView[] {
+    return Array.from(this.favorites.values())
+      .sort((a, b) => compareIsoDesc(a.updatedAt, b.updatedAt))
+      .map((favorite) => this.favoriteView(favorite));
+  }
+
+  projects(): ProjectView[] {
+    const map = new Map<string, ProjectView>();
+    for (const rec of this.agents.values()) {
+      const key = projectKeyOf(rec);
+      if (!key) continue;
+      const activity = activityTimestamp(rec);
+      const existing = map.get(key);
+      if (existing) {
+        existing.sessionCount++;
+        if (activity && (!existing.lastActiveAt || activity > existing.lastActiveAt)) existing.lastActiveAt = activity;
+      } else {
+        map.set(key, { key, name: projectNameOf(rec), cwd: rec.cwd, sessionCount: 1, lastActiveAt: activity });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => compareIsoDesc(a.lastActiveAt, b.lastActiveAt) || a.name.localeCompare(b.name));
+  }
+
+  async setFavorite(agentId: string, note: string): Promise<FavoriteView> {
+    const existing = this.favorites.get(agentId);
+    const now = new Date().toISOString();
+    const rec = this.agents.get(agentId);
+    const cleanNote = note.trim();
+    const favorite: FavoriteRecord = existing
+      ? {
+          ...existing,
+          note: cleanNote,
+          updatedAt: now,
+          titleSnapshot: rec ? displayTitle(rec) : existing.titleSnapshot,
+        }
+      : {
+          agentId,
+          note: cleanNote,
+          createdAt: now,
+          updatedAt: now,
+          titleSnapshot: rec ? displayTitle(rec) : null,
+        };
+    this.favorites.set(agentId, favorite);
+    await this.queueFavoriteWrite();
+    return this.favoriteView(favorite);
+  }
+
+  async removeFavorite(agentId: string): Promise<boolean> {
+    const removed = this.favorites.delete(agentId);
+    if (removed) await this.queueFavoriteWrite();
+    return removed;
+  }
+
+  search(input: SearchInput): SearchOutput {
+    const started = Date.now();
+    const days = input.days === undefined ? DEFAULT_SEARCH_DAYS : input.days;
+    const sinceMs = days === null ? null : Date.now() - days * DAY_MS;
+    const projectKeys = input.projects && input.projects.length > 0 ? input.projects : null;
+    const docs = Array.from(this.agents.values()).map((rec) => {
+      const favorite = this.favorites.get(rec.id);
+      return {
+        agentId: rec.id,
+        title: rec.title ?? "",
+        fallbackTitle: firstUserText(rec) || "未命名会话",
+        cwd: rec.cwd,
+        projectKey: projectKeyOf(rec),
+        projectName: projectNameOf(rec),
+        activityAt: activityTimestamp(rec),
+        provider: rec.provider,
+        status: rec.status,
+        archived: Boolean(rec.archivedAt),
+        updatedAt: rec.updatedAt,
+        note: favorite?.note ?? "",
+        favorited: Boolean(favorite),
+        messages: rec.messages,
+      };
+    });
+    const result = searchDocs(docs, input.query, {
+      favoritesOnly: input.favoritesOnly,
+      limit: input.limit,
+      sinceMs,
+      projectKeys,
+    });
+    return {
+      query: input.query,
+      terms: result.terms,
+      totalSessions: result.totalSessions,
+      tookMs: Date.now() - started,
+      sessions: result.hits,
+    };
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    try {
+      await this.syncChain;
+    } catch {
+      // ignore
+    }
+    this.saveDirty = true;
+    try {
+      await this.flushIndex();
+    } catch {
+      // ignore
+    }
+    try {
+      await this.favoriteWrites;
+    } catch {
+      // ignore
+    }
+  }
+}

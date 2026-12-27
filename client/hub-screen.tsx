@@ -1,0 +1,725 @@
+import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { FlatList, Icon, Loading, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { ActivityIndicator, Pressable, Text, View, type TextStyle } from "react-native";
+import { hubProjectsRpc, hubSearchRpc, hubSyncRpc, type HubFavorite, type HubSession } from "../shared/contracts";
+import { useFavoriteActions, useFavoritesQuery, useHubSync, type SyncProgress } from "./favorites";
+import { formatRelativeTime, rangesForTerms } from "./format";
+
+type Theme = PluginScreenProps["theme"];
+
+const DEFAULT_DAYS = 3;
+const DAY_OPTIONS: Array<{ label: string; value: number | null }> = [
+  { label: "1天", value: 1 },
+  { label: "3天", value: 3 },
+  { label: "7天", value: 7 },
+  { label: "30天", value: 30 },
+  { label: "全部", value: null },
+];
+
+type Range = { start: number; end: number };
+
+function Highlighted({ text, ranges, accent, style }: { text: string; ranges: Range[]; accent: string; style?: TextStyle }) {
+  if (ranges.length === 0) return <Text style={style}>{text}</Text>;
+  const parts: ReactNode[] = [];
+  let position = 0;
+  ranges.forEach((range, index) => {
+    const start = Math.max(position, Math.min(range.start, text.length));
+    const end = Math.max(start, Math.min(range.end, text.length));
+    if (start > position) parts.push(text.slice(position, start));
+    if (end > start) {
+      parts.push(
+        <Text key={"h-" + index} style={{ color: accent, fontWeight: "700" }}>
+          {text.slice(start, end)}
+        </Text>,
+      );
+    }
+    position = Math.max(position, end);
+  });
+  if (position < text.length) parts.push(text.slice(position));
+  return <Text style={style}>{parts}</Text>;
+}
+
+function ActionButton({
+  label,
+  icon,
+  theme,
+  onPress,
+  primary,
+  danger,
+  disabled,
+}: {
+  label: string;
+  icon?: string;
+  theme: Theme;
+  onPress: () => void;
+  primary?: boolean;
+  danger?: boolean;
+  disabled?: boolean;
+}) {
+  const foreground = primary ? theme.colors.accentForeground : danger ? theme.colors.statusDanger : theme.colors.foreground;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={disabled}
+      onPress={onPress}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 5,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+        backgroundColor: primary ? theme.colors.accent : theme.colors.surface2,
+        opacity: disabled ? 0.55 : 1,
+      }}
+    >
+      {icon ? <Icon name={icon} size={13} color={foreground} /> : null}
+      <Text style={{ color: foreground, fontSize: theme.fontSize?.sm ?? 12, fontWeight: primary ? "600" : "500" }}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function FilterChip({
+  label,
+  active,
+  theme,
+  onPress,
+  accessibilityLabel,
+}: {
+  label: string;
+  active: boolean;
+  theme: Theme;
+  onPress: () => void;
+  accessibilityLabel: string;
+}) {
+  const small = theme.fontSize?.sm ?? 12;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ selected: active }}
+      onPress={onPress}
+      style={{
+        paddingHorizontal: 10,
+        paddingVertical: 4,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: active ? theme.colors.accent : theme.colors.border,
+        backgroundColor: active ? theme.colors.accent : "transparent",
+      }}
+    >
+      <Text style={{ color: active ? theme.colors.accentForeground : theme.colors.foregroundMuted, fontSize: small, fontWeight: active ? "600" : "500" }}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function MetaLine({
+  item,
+  theme,
+  badge,
+}: {
+  item: { project: string; cwd: string | null; provider: string | null; archived: boolean; updatedAt: string | null };
+  theme: Theme;
+  badge?: string;
+}) {
+  const pieces = [item.project || item.cwd || "未知位置", item.provider, formatRelativeTime(item.updatedAt)].filter(Boolean);
+  const small = theme.fontSize?.sm ?? 12;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+      {item.archived ? (
+        <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.colors.surface2 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: small - 1 }}>已归档</Text>
+        </View>
+      ) : null}
+      {badge ? (
+        <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.colors.surface2 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: small - 1 }}>{badge}</Text>
+        </View>
+      ) : null}
+      <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: small, flexShrink: 1 }}>
+        {pieces.join(" · ")}
+      </Text>
+    </View>
+  );
+}
+
+function cardStyle(theme: Theme) {
+  return {
+    backgroundColor: theme.colors.surface1,
+    borderColor: theme.colors.border,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    gap: 8,
+  } as const;
+}
+
+function FavoriteCard({
+  item,
+  theme,
+  busy,
+  onOpen,
+  onEdit,
+  onRemove,
+}: {
+  item: HubFavorite;
+  theme: Theme;
+  busy: boolean;
+  onOpen: () => void;
+  onEdit: () => void;
+  onRemove: () => void;
+}) {
+  const base = theme.fontSize?.base ?? 14;
+  const small = theme.fontSize?.sm ?? 12;
+  return (
+    <View style={cardStyle(theme)}>
+      <Pressable accessibilityRole="button" accessibilityLabel={"打开会话 " + item.title} onPress={onOpen} style={{ gap: 6 }}>
+        <Text numberOfLines={2} style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16, fontWeight: "600" }}>
+          {item.title}
+        </Text>
+        <MetaLine item={item} theme={theme} />
+        <Text
+          numberOfLines={4}
+          style={{
+            color: item.note ? theme.colors.foreground : theme.colors.foregroundMuted,
+            fontSize: base,
+            fontStyle: item.note ? "normal" : "italic",
+            lineHeight: base * 1.45,
+          }}
+        >
+          {item.note ? "备注：" + item.note : "还没有备注，点击下方「编辑备注」添加"}
+        </Text>
+        <Text style={{ color: theme.colors.accent, fontSize: small, fontWeight: "600" }}>打开会话 →</Text>
+      </Pressable>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        <ActionButton label="打开会话" icon="ArrowUpRight" primary onPress={onOpen} theme={theme} />
+        <ActionButton label="编辑备注" icon="Pencil" onPress={onEdit} theme={theme} />
+        <ActionButton label="取消收藏" icon="StarOff" danger onPress={onRemove} theme={theme} disabled={busy} />
+      </View>
+    </View>
+  );
+}
+
+function ResultCard({
+  item,
+  terms,
+  theme,
+  busy,
+  onOpen,
+  onToggleFavorite,
+  onEditNote,
+}: {
+  item: HubSession;
+  terms: string[];
+  theme: Theme;
+  busy: boolean;
+  onOpen: () => void;
+  onToggleFavorite: () => void;
+  onEditNote: () => void;
+}) {
+  const base = theme.fontSize?.base ?? 14;
+  const small = theme.fontSize?.sm ?? 12;
+  const titleRanges = rangesForTerms(item.title, terms);
+  const noteRanges = rangesForTerms(item.note, terms);
+  return (
+    <View style={cardStyle(theme)}>
+      <Pressable accessibilityRole="button" accessibilityLabel={"打开会话 " + item.title} onPress={onOpen} style={{ gap: 6 }}>
+        <Highlighted
+          text={item.title}
+          ranges={titleRanges}
+          accent={theme.colors.accent}
+          style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16, fontWeight: "600" }}
+        />
+        <MetaLine
+          item={item}
+          theme={theme}
+          badge={item.matchCount > 0 ? item.matchCount + " 条消息匹配" : item.titleMatched ? "标题匹配" : undefined}
+        />
+        {item.note ? (
+          <Text numberOfLines={3} style={{ color: theme.colors.foreground, fontSize: base, lineHeight: base * 1.45 }}>
+            <Text style={{ color: theme.colors.foregroundMuted }}>备注：</Text>
+            <Highlighted text={item.note} ranges={noteRanges} accent={theme.colors.accent} />
+          </Text>
+        ) : null}
+      </Pressable>
+      {item.matches.length > 0 ? (
+        <View style={{ gap: 6 }}>
+          {item.matches.map((match) => (
+            <Pressable
+              key={item.agentId + "-" + match.seq}
+              accessibilityRole="button"
+              accessibilityLabel={"打开匹配的消息并跳转到会话 " + item.title}
+              onPress={onOpen}
+              style={{ flexDirection: "row", gap: 8, padding: 8, borderRadius: 8, backgroundColor: theme.colors.surface2 }}
+            >
+              <Text style={{ width: 32, color: theme.colors.foregroundMuted, fontSize: small, fontWeight: "600", paddingTop: 1 }}>
+                {match.role === "user" ? "你" : "助手"}
+              </Text>
+              <View style={{ flex: 1, gap: 3 }}>
+                <Highlighted
+                  text={match.snippet}
+                  ranges={match.highlights}
+                  accent={theme.colors.accent}
+                  style={{ color: theme.colors.foreground, fontSize: base, lineHeight: base * 1.45 }}
+                />
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: small - 1 }}>{formatRelativeTime(match.timestamp)}</Text>
+              </View>
+              <Icon name="ArrowUpRight" size={14} color={theme.colors.foregroundMuted} />
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        <ActionButton label="打开会话" icon="ArrowUpRight" primary onPress={onOpen} theme={theme} />
+        <ActionButton
+          label={item.favorited ? "取消收藏" : "收藏"}
+          icon={item.favorited ? "StarOff" : "Star"}
+          danger={item.favorited}
+          disabled={busy}
+          onPress={onToggleFavorite}
+          theme={theme}
+        />
+        {item.favorited ? <ActionButton label="编辑备注" icon="Pencil" onPress={onEditNote} theme={theme} /> : null}
+      </View>
+    </View>
+  );
+}
+
+function InfoCard({ title, body, theme }: { title: string; body: string; theme: Theme }) {
+  return (
+    <View style={{ padding: 16, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1, gap: 8 }}>
+      <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16, fontWeight: "600" }}>{title}</Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.base ?? 14, lineHeight: 21 }}>{body}</Text>
+    </View>
+  );
+}
+
+function NoteModal({
+  theme,
+  editing,
+  onChangeDraft,
+  onClose,
+  onSave,
+}: {
+  theme: Theme;
+  editing: { agentId: string; title: string; draft: string } | null;
+  onChangeDraft: (draft: string) => void;
+  onClose: () => void;
+  onSave: (agentId: string, note: string) => void;
+}) {
+  const base = theme.fontSize?.base ?? 14;
+  const small = theme.fontSize?.sm ?? 12;
+  return (
+    <Modal open={editing !== null} onOpenChange={(open) => { if (!open) onClose(); }} title="编辑备注">
+      <Modal.Content>
+        {editing ? (
+          <View style={{ gap: 12 }}>
+            <Text numberOfLines={2} style={{ color: theme.colors.foregroundMuted, fontSize: small }}>
+              {editing.title}
+            </Text>
+            <TextInput
+              multiline
+              value={editing.draft}
+              onChangeText={onChangeDraft}
+              placeholder="给这个会话写点备注，之后搜索时也会匹配…"
+              placeholderTextColor={theme.colors.foregroundMuted}
+              style={{
+                minHeight: 110,
+                maxHeight: 200,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                borderRadius: 8,
+                padding: 10,
+                color: theme.colors.foreground,
+                backgroundColor: theme.colors.surface1,
+                fontSize: base,
+                textAlignVertical: "top",
+              }}
+            />
+            <View style={{ flexDirection: "row", justifyContent: "flex-end", flexWrap: "wrap", gap: 8 }}>
+              <ActionButton label="取消" onPress={onClose} theme={theme} />
+              <ActionButton label="保存备注" icon="Check" primary onPress={() => onSave(editing.agentId, editing.draft)} theme={theme} />
+            </View>
+          </View>
+        ) : null}
+      </Modal.Content>
+    </Modal>
+  );
+}
+
+function useDebouncedValue<T>(value: T, delay: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delay);
+    return () => clearTimeout(timer);
+  }, [value, delay]);
+  return debounced;
+}
+
+function progressText(progress: SyncProgress | null): string {
+  if (!progress) return "正在准备索引…";
+  if (progress.pending > 0) return "正在索引… 已完成 " + progress.indexedAgents + "/" + progress.totalAgents + " 个会话";
+  return "已索引 " + progress.indexedAgents + "/" + progress.totalAgents + " 个会话 · " + progress.totalMessages + " 条消息";
+}
+
+export function HubScreen({ theme, layout, navigation }: PluginScreenProps) {
+  const [query, setQuery] = useState("");
+  const debouncedQuery = useDebouncedValue(query, 220).trim();
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [days, setDays] = useState<number | null>(DEFAULT_DAYS);
+  const [selectedProjects, setSelectedProjects] = useState<string[]>([]);
+  const [editing, setEditing] = useState<{ agentId: string; title: string; draft: string } | null>(null);
+  const [mutatingId, setMutatingId] = useState<string | null>(null);
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const progress = useHubSync();
+  const favoritesQuery = useFavoritesQuery();
+  const search = useRpc(hubSearchRpc);
+  const projectsRpc = useRpc(hubProjectsRpc);
+  const syncNow = useRpc(hubSyncRpc);
+  const { save, remove } = useFavoriteActions();
+
+  const searching = debouncedQuery.length > 0;
+  const projectsQuery = useQuery({ queryKey: ["session-hub", "projects"], queryFn: () => projectsRpc({}), staleTime: 10000 });
+  const projectOptions = projectsQuery.data?.projects ?? [];
+  const duplicateProjectNames = new Set<string>();
+  {
+    const counts = new Map<string, number>();
+    for (const project of projectOptions) counts.set(project.name, (counts.get(project.name) ?? 0) + 1);
+    for (const [name, count] of counts) if (count > 1) duplicateProjectNames.add(name);
+  }
+  const projectChipLabel = (project: { name: string; cwd: string | null }) =>
+    duplicateProjectNames.has(project.name) && project.cwd ? project.name + " · " + project.cwd : project.name;
+  const selectedProjectKey = selectedProjects.slice().sort().join("\u0001");
+  const results = useQuery({
+    queryKey: ["session-hub", "search", debouncedQuery, favoritesOnly, days, selectedProjectKey],
+    queryFn: () =>
+      search({
+        query: debouncedQuery,
+        favoritesOnly,
+        limit: 60,
+        days,
+        ...(selectedProjects.length > 0 ? { projects: selectedProjects } : {}),
+      }),
+    enabled: searching,
+    placeholderData: keepPreviousData,
+    staleTime: 3000,
+  });
+  const timeLabel = days === null ? "全部时间" : "最近 " + days + " 天";
+  const projectLabel = selectedProjects.length === 0 ? "全部项目" : "已选 " + selectedProjects.length + " 个项目";
+  const filterSummary = timeLabel + " · " + projectLabel;
+
+  const padding = layout.compact ? 12 : 20;
+  const base = theme.fontSize?.base ?? 14;
+  const small = theme.fontSize?.sm ?? 12;
+
+  const openAgent = useCallback(
+    (agentId: string) => {
+      if (navigation?.openAgent) navigation.openAgent({ agentId });
+      else toast.show("当前客户端不支持直接跳转，请在会话列表里打开", { variant: "warning" });
+    },
+    [navigation, toast],
+  );
+
+  const toggleProject = useCallback((key: string) => {
+    setSelectedProjects((current) => (current.includes(key) ? current.filter((item) => item !== key) : [...current, key]));
+  }, []);
+
+  const openEditor = useCallback((agentId: string, title: string, note: string) => {
+    setEditing({ agentId, title, draft: note });
+  }, []);
+
+  const toggleFavorite = useCallback(
+    async (session: HubSession) => {
+      if (mutatingId) return;
+      setMutatingId(session.agentId);
+      try {
+        if (session.favorited) {
+          await remove(session.agentId);
+          toast.show("已取消收藏");
+        } else {
+          await save(session.agentId, "");
+          toast.show("已收藏此会话，可点击「编辑备注」添加备注", { variant: "success" });
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "操作失败");
+      } finally {
+        setMutatingId(null);
+      }
+    },
+    [mutatingId, remove, save, toast],
+  );
+
+  const removeFavorite = useCallback(
+    async (agentId: string) => {
+      if (mutatingId) return;
+      setMutatingId(agentId);
+      try {
+        await remove(agentId);
+        toast.show("已取消收藏");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "操作失败");
+      } finally {
+        setMutatingId(null);
+      }
+    },
+    [mutatingId, remove, toast],
+  );
+
+  const handleSaveNote = useCallback(
+    async (agentId: string, note: string) => {
+      try {
+        await save(agentId, note);
+        toast.show("备注已保存", { variant: "success" });
+        setEditing(null);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "保存失败");
+      }
+    },
+    [save, toast],
+  );
+
+  async function refreshNow() {
+    try {
+      await syncNow({ budgetMs: 1800 });
+      await queryClient.invalidateQueries({ queryKey: ["session-hub"] });
+      toast.show("已刷新索引", { variant: "success" });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "刷新失败");
+    }
+  }
+
+  const favorites = favoritesQuery.data?.favorites ?? [];
+
+  return (
+    <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+      <View style={{ padding, gap: 10, borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            backgroundColor: theme.colors.surface1,
+            borderColor: theme.colors.border,
+            borderWidth: 1,
+            borderRadius: 10,
+            paddingHorizontal: 10,
+          }}
+        >
+          <Icon name="Search" size={16} color={theme.colors.foregroundMuted} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="搜索所有会话的标题、备注与对话内容…"
+            placeholderTextColor={theme.colors.foregroundMuted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+            accessibilityLabel="搜索会话"
+            style={{ flex: 1, paddingVertical: layout.compact ? 8 : 10, color: theme.colors.foreground, fontSize: base }}
+          />
+          {query.length > 0 ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="清空搜索" onPress={() => setQuery("")} hitSlop={8}>
+              <Icon name="X" size={16} color={theme.colors.foregroundMuted} />
+            </Pressable>
+          ) : null}
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="仅看收藏"
+            onPress={() => setFavoritesOnly((value) => !value)}
+            style={{
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: favoritesOnly ? theme.colors.accent : theme.colors.border,
+              backgroundColor: favoritesOnly ? theme.colors.accent : "transparent",
+            }}
+          >
+            <Text
+              style={{
+                color: favoritesOnly ? theme.colors.accentForeground : theme.colors.foregroundMuted,
+                fontSize: small,
+                fontWeight: "600",
+              }}
+            >
+              仅看收藏
+            </Text>
+          </Pressable>
+          <Text numberOfLines={1} style={{ flex: 1, minWidth: 120, color: theme.colors.foregroundMuted, fontSize: small }}>
+            {progressText(progress)}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="立即刷新索引"
+            onPress={() => void refreshNow()}
+            style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8, backgroundColor: theme.colors.surface2 }}
+          >
+            <Icon name="RefreshCw" size={12} color={theme.colors.foreground} />
+            <Text style={{ color: theme.colors.foreground, fontSize: small }}>刷新索引</Text>
+          </Pressable>
+        </View>
+        {searching ? (
+          <View style={{ gap: 8 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Text style={{ width: 30, color: theme.colors.foregroundMuted, fontSize: small }}>时间</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ gap: 6, alignItems: "center" }}>
+                {DAY_OPTIONS.map((option) => (
+                  <FilterChip
+                    key={option.label}
+                    label={option.label}
+                    active={days === option.value}
+                    theme={theme}
+                    accessibilityLabel={"时间筛选 " + option.label}
+                    onPress={() => setDays(option.value)}
+                  />
+                ))}
+              </ScrollView>
+            </View>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Text style={{ width: 30, color: theme.colors.foregroundMuted, fontSize: small }}>项目</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ gap: 6, alignItems: "center" }}>
+                <FilterChip
+                  label="全部"
+                  active={selectedProjects.length === 0}
+                  theme={theme}
+                  accessibilityLabel="项目筛选 全部"
+                  onPress={() => setSelectedProjects([])}
+                />
+                {projectOptions.map((project) => (
+                  <FilterChip
+                    key={project.key}
+                    label={projectChipLabel(project)}
+                    active={selectedProjects.includes(project.key)}
+                    theme={theme}
+                    accessibilityLabel={"项目筛选 " + project.name}
+                    onPress={() => toggleProject(project.key)}
+                  />
+                ))}
+              </ScrollView>
+            </View>
+          </View>
+        ) : null}
+      </View>
+
+      {searching ? (
+        results.isPending && !results.data ? (
+          <Loading />
+        ) : results.isError && !results.data ? (
+          <View style={{ padding, gap: 10 }}>
+            <InfoCard title="搜索失败" body={results.error instanceof Error ? results.error.message : String(results.error)} theme={theme} />
+            <View style={{ flexDirection: "row" }}>
+              <ActionButton label="重试" icon="RefreshCw" onPress={() => void results.refetch()} theme={theme} />
+            </View>
+          </View>
+        ) : (
+          <FlatList<HubSession>
+            data={results.data?.sessions ?? []}
+            keyExtractor={(item) => item.agentId}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ padding, gap: 10, paddingBottom: padding * 2 }}
+            ListHeaderComponent={
+              results.data ? (
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: small, paddingBottom: 4 }}>
+                  {
+                    "找到 " +
+                    results.data.totalSessions +
+                    " 个会话" +
+                    (results.data.totalSessions > results.data.sessions.length ? "，显示前 " + results.data.sessions.length + " 个" : "") +
+                    " · " +
+                    filterSummary +
+                    " · " +
+                    results.data.tookMs +
+                    " ms" +
+                    (results.isFetching ? " · 更新中…" : "")
+                  }
+                </Text>
+              ) : null
+            }
+            ListEmptyComponent={
+              <InfoCard
+                title="没有找到匹配的会话"
+                body={
+                  "没有会话包含 “" +
+                  debouncedQuery +
+                  "”。试试更短的关键词，或放宽筛选（当前：" +
+                  filterSummary +
+                  (favoritesOnly ? "，仅看收藏" : "") +
+                  "）。"
+                }
+                theme={theme}
+              />
+            }
+            renderItem={({ item }) => (
+              <ResultCard
+                item={item}
+                terms={results.data?.terms ?? []}
+                theme={theme}
+                busy={mutatingId === item.agentId}
+                onOpen={() => openAgent(item.agentId)}
+                onToggleFavorite={() => void toggleFavorite(item)}
+                onEditNote={() => openEditor(item.agentId, item.title, item.note)}
+              />
+            )}
+          />
+        )
+      ) : favoritesQuery.isPending && !favoritesQuery.data ? (
+        <Loading />
+      ) : favoritesQuery.isError && !favoritesQuery.data ? (
+        <View style={{ padding, gap: 10 }}>
+          <InfoCard
+            title="读取收藏失败"
+            body={favoritesQuery.error instanceof Error ? favoritesQuery.error.message : String(favoritesQuery.error)}
+            theme={theme}
+          />
+          <View style={{ flexDirection: "row" }}>
+            <ActionButton label="重试" icon="RefreshCw" onPress={() => void favoritesQuery.refetch()} theme={theme} />
+          </View>
+        </View>
+      ) : (
+        <FlatList<HubFavorite>
+          data={favorites}
+          keyExtractor={(item) => item.agentId}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ padding, gap: 10, paddingBottom: padding * 2 }}
+          ListEmptyComponent={
+            <InfoCard
+              title="还没有收藏的会话"
+              body={"· 打开任意会话，点击输入框上方的「收藏」胶囊即可收藏\n· 再次点击胶囊可以编辑备注\n· 在上方搜索框输入关键词，可搜索所有会话的标题、备注和对话内容"}
+              theme={theme}
+            />
+          }
+          renderItem={({ item }) => (
+            <FavoriteCard
+              item={item}
+              theme={theme}
+              busy={mutatingId === item.agentId}
+              onOpen={() => openAgent(item.agentId)}
+              onEdit={() => openEditor(item.agentId, item.title, item.note)}
+              onRemove={() => void removeFavorite(item.agentId)}
+            />
+          )}
+        />
+      )}
+
+      {results.isFetching && searching ? (
+        <View style={{ position: "absolute", top: 8, right: 8 }}>
+          <ActivityIndicator size="small" />
+        </View>
+      ) : null}
+
+      <NoteModal
+        theme={theme}
+        editing={editing}
+        onChangeDraft={(draft) => setEditing((current) => (current ? { ...current, draft } : current))}
+        onClose={() => setEditing(null)}
+        onSave={(agentId, note) => void handleSaveNote(agentId, note)}
+      />
+    </View>
+  );
+}
