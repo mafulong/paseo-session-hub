@@ -69,7 +69,6 @@ export interface SearchSessionHit {
   status: string | null;
   archived: boolean;
   updatedAt: string | null;
-  fileTypes: string[];
   favorited: boolean;
   note: string;
   matchCount: number;
@@ -85,7 +84,6 @@ export interface SearchDocInput {
   directory: string | null;
   projectKey: string | null;
   projectName: string | null;
-  fileTypes: string[];
   /** Latest message time of the session, falling back to lastUserMessageAt and updatedAt. */
   activityAt: string | null;
   provider: string | null;
@@ -102,81 +100,6 @@ export const DAY_MS = 86400000;
 
 export function emptyCursor(): CursorState {
   return { epoch: null, maxSeq: 0, fullyIndexed: false, olderCursor: null };
-}
-
-const KNOWN_FILE_EXTENSIONS: ReadonlySet<string> = new Set([
-  "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "json", "jsonc", "json5",
-  "md", "mdx", "txt", "rst", "adoc", "vue", "svelte", "astro",
-  "py", "pyi", "rb", "go", "rs", "java", "kt", "kts", "scala", "sc", "groovy", "gradle",
-  "swift", "m", "mm", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "fs", "php", "dart", "lua",
-  "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "sql", "graphql", "gql", "proto", "prisma",
-  "yaml", "yml", "toml", "ini", "cfg", "conf", "env", "properties", "xml", "plist",
-  "html", "htm", "xhtml", "css", "scss", "sass", "less", "styl",
-  "csv", "tsv", "log", "lock", "diff", "patch", "jsonl", "ndjson", "wasm", "pyx", "pxd", "ipynb",
-  "svg", "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "avif", "pdf",
-  "zip", "tar", "gz", "tgz", "bz2", "xz", "rar", "7z",
-  "mp3", "wav", "flac", "ogg", "mp4", "mov", "webm", "avi", "mkv",
-  "ttf", "otf", "woff", "woff2", "eot",
-  "r", "jl", "ex", "exs", "erl", "hrl", "hs", "clj", "cljs", "cljc", "edn",
-  "tf", "tfvars", "hcl", "nix", "zig", "nim", "v",
-]);
-
-/**
- * Extracts likely file extensions from message text (for example "src/app.ts" gives "ts").
- * URLs are ignored so domains and remote links do not create false types. Case-insensitive.
- */
-export function extractFileTypes(text: string): string[] {
-  if (!text) return [];
-  const cleaned = text.replace(/https?:\/\/[^\s)"']+/g, " ");
-  const found = new Set<string>();
-  // Go module files have a language extension in their name rather than at the end.
-  if (/\bgo\.(?:mod|sum)\b/i.test(cleaned)) found.add("go");
-  const re = /\.([A-Za-z][A-Za-z0-9]{0,7})(?![A-Za-z0-9_])/g;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(cleaned)) !== null) {
-    const ext = match[1]!.toLowerCase();
-    if (KNOWN_FILE_EXTENSIONS.has(ext)) found.add(ext);
-  }
-  return Array.from(found).sort();
-}
-
-const TOOL_STRING_SCAN_LIMIT = 20000;
-
-function scanToolValue(value: unknown, found: Set<string>, depth: number): void {
-  if (depth > 7 || value == null) return;
-  if (typeof value === "string") {
-    const sample = value.length > TOOL_STRING_SCAN_LIMIT ? value.slice(0, TOOL_STRING_SCAN_LIMIT) : value;
-    for (const type of extractFileTypes(sample)) found.add(type);
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) scanToolValue(item, found, depth + 1);
-    return;
-  }
-  if (typeof value === "object") {
-    for (const item of Object.values(value as Record<string, unknown>)) scanToolValue(item, found, depth + 1);
-  }
-}
-
-/**
- * Collects file types referenced by tool call entries (file paths, commands, outputs). Tool call
- * content is still not part of the keyword search index; only extensions are extracted here.
- */
-export function collectToolFileTypes(entries: ReadonlyArray<RawTimelineEntry> | undefined, found: Set<string>): void {
-  if (!entries) return;
-  for (const entry of entries) {
-    const item = entry?.item;
-    if (!item || item.type !== "tool_call") continue;
-    scanToolValue(item, found, 0);
-  }
-}
-
-export function collectFileTypes(messages: ReadonlyArray<{ text: string }>): string[] {
-  const found = new Set<string>();
-  for (const message of messages) {
-    for (const type of extractFileTypes(message.text)) found.add(type);
-  }
-  return Array.from(found).sort();
 }
 
 export const MAX_FORK_CONTEXT_CHARS = 60000;
@@ -473,7 +396,6 @@ export function searchDocs(
     sinceMs?: number | null;
     projectKeys?: string[] | null;
     directories?: string[] | null;
-    fileTypes?: string[] | null;
   } = {},
 ): { terms: string[]; hits: SearchSessionHit[]; totalSessions: number } {
   const terms = splitTerms(query);
@@ -482,14 +404,12 @@ export function searchDocs(
   const sinceMs = typeof options.sinceMs === "number" ? options.sinceMs : null;
   const projectKeys = options.projectKeys && options.projectKeys.length > 0 ? options.projectKeys : null;
   const directories = options.directories && options.directories.length > 0 ? options.directories : null;
-  const fileTypes = options.fileTypes && options.fileTypes.length > 0 ? options.fileTypes : null;
   const scored: Array<{ score: number; hit: SearchSessionHit }> = [];
 
   for (const doc of docs) {
     if (options.favoritesOnly && !doc.favorited) continue;
     if (projectKeys && (!doc.projectKey || !projectKeys.includes(doc.projectKey))) continue;
     if (directories && (!doc.directory || !directories.includes(doc.directory))) continue;
-    if (fileTypes && !doc.fileTypes.some((type) => fileTypes.includes(type))) continue;
     if (sinceMs !== null) {
       const activity = doc.activityAt ? Date.parse(doc.activityAt) : NaN;
       if (!Number.isFinite(activity) || activity < sinceMs) continue;
@@ -560,7 +480,6 @@ export function searchDocs(
         status: doc.status,
         archived: doc.archived,
         updatedAt: doc.updatedAt,
-        fileTypes: doc.fileTypes.slice(0, 24),
         favorited: doc.favorited,
         note: doc.note,
         matchCount,

@@ -8,8 +8,6 @@ import {
   applyOlderPage,
   applyTailPage,
   collapseWhitespace,
-  collectFileTypes,
-  collectToolFileTypes,
   DAY_MS,
   DEFAULT_SEARCH_DAYS,
   projectNameFromCwd,
@@ -90,10 +88,6 @@ interface AgentRecord {
   syncedArchivedAt: string | null;
   lastError: string | null;
   retryAfter: number | null;
-  /** Extensions found in tool calls of this session (persisted; unioned with message types). */
-  toolFileTypes: string[];
-  /** Extensions of files mentioned in the session messages or tool calls. */
-  fileTypes: string[];
   messages: Msg[];
 }
 
@@ -163,8 +157,6 @@ export interface SearchInput {
   projects?: string[];
   /** Working directories (cwd values) to include. Empty or omitted includes every directory. */
   directories?: string[];
-  /** File extensions (without dot) to include; a session matches when any of its file types is selected. */
-  fileTypes?: string[];
 }
 
 export interface ProjectView {
@@ -186,7 +178,6 @@ export interface SessionSummary {
   updatedAt: string | null;
   lastReplyAt: string | null;
   lastReplyPreview: string | null;
-  fileTypes: string[];
   favorited: boolean;
   note: string;
   messageCount: number;
@@ -197,7 +188,6 @@ export interface SessionsInput {
   days?: number | null;
   projects?: string[];
   directories?: string[];
-  fileTypes?: string[];
   limit?: number;
 }
 
@@ -209,15 +199,8 @@ export interface DirectoryFacet {
   lastActiveAt: string | null;
 }
 
-export interface FileTypeFacet {
-  type: string;
-  sessionCount: number;
-  lastActiveAt: string | null;
-}
-
 export interface FacetsOutput {
   directories: DirectoryFacet[];
-  fileTypes: FileTypeFacet[];
 }
 
 export interface SearchOutput {
@@ -251,25 +234,6 @@ function metaFromSnap(snap: AgentSnapshotLike) {
 
 type AgentMeta = ReturnType<typeof metaFromSnap>;
 
-function cleanStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const found = new Set<string>();
-  for (const item of value) {
-    if (typeof item === "string" && item.trim()) found.add(item.trim().toLowerCase());
-  }
-  return Array.from(found).sort();
-}
-
-function mergeFileTypes(messageTypes: string[], toolTypes: string[]): string[] {
-  return Array.from(new Set([...messageTypes, ...toolTypes])).sort();
-}
-
-function sameStringArray(a: string[], b: string[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
-
 function normalizeCursor(cursor: unknown): { seq: number; epoch?: string } | null {
   if (!cursor || typeof cursor !== "object") return null;
   const value = cursor as { seq?: unknown; epoch?: unknown };
@@ -287,9 +251,6 @@ function normalizeRecord(raw: Partial<AgentRecord> & { id: string }): AgentRecor
     }
   }
   messages.sort((a, b) => a.seq - b.seq);
-  const messageTypes = collectFileTypes(messages);
-  const hasToolFileTypes = Array.isArray(raw.toolFileTypes);
-  const toolFileTypes = hasToolFileTypes ? cleanStringArray(raw.toolFileTypes) : [];
   return {
     id: raw.id,
     title: raw.title ?? null,
@@ -303,18 +264,14 @@ function normalizeRecord(raw: Partial<AgentRecord> & { id: string }): AgentRecor
     updatedAt: raw.updatedAt ?? null,
     createdAt: raw.createdAt ?? null,
     lastUserMessageAt: raw.lastUserMessageAt ?? null,
-    // Older caches without toolFileTypes keep their messages but re-walk the timeline once so
-    // tool call file types (for example .go files opened by a tool) are collected.
-    epoch: hasToolFileTypes ? (raw.epoch ?? null) : null,
-    maxSeq: hasToolFileTypes && typeof raw.maxSeq === "number" ? raw.maxSeq : 0,
-    fullyIndexed: hasToolFileTypes && raw.fullyIndexed === true,
-    olderCursor: hasToolFileTypes ? normalizeCursor(raw.olderCursor) : null,
+    epoch: raw.epoch ?? null,
+    maxSeq: typeof raw.maxSeq === "number" ? raw.maxSeq : 0,
+    fullyIndexed: raw.fullyIndexed === true,
+    olderCursor: normalizeCursor(raw.olderCursor),
     syncedUpdatedAt: raw.syncedUpdatedAt ?? null,
     syncedArchivedAt: raw.syncedArchivedAt ?? null,
     lastError: raw.lastError ?? null,
     retryAfter: typeof raw.retryAfter === "number" ? raw.retryAfter : null,
-    toolFileTypes,
-    fileTypes: mergeFileTypes(messageTypes, toolFileTypes),
     messages,
   };
 }
@@ -773,8 +730,6 @@ export class SessionHub {
           syncedArchivedAt: null,
           lastError: null,
           retryAfter: null,
-          toolFileTypes: [],
-          fileTypes: [],
           messages: [],
         };
         this.agents.set(snap.id, rec);
@@ -867,36 +822,24 @@ export class SessionHub {
     const timeline = paseo.agents.ref(snap.id).timeline;
     let pages = 0;
     let changed = false;
-    const toolTypes = new Set<string>(rec.toolFileTypes);
     const tailRaw = await timeline.refetch({ direction: "tail", limit: this.pageSize });
     pages++;
     if (tailRaw?.error) throw new Error(typeof tailRaw.error === "string" ? tailRaw.error : "timeline error");
     const tail = applyTailPage(toSyncState(rec), tailRaw);
-    if (tail.reset) toolTypes.clear();
     applySyncState(rec, tail.state);
     if (tail.changed || tail.reset) changed = true;
-    collectToolFileTypes(tailRaw.entries, toolTypes);
 
     while (!rec.fullyIndexed && rec.olderCursor && pages < budgetPages && Date.now() < deadline) {
       const olderRaw = await timeline.refetch({ direction: "before", cursor: rec.olderCursor, limit: this.pageSize });
       pages++;
       if (olderRaw?.error) throw new Error(typeof olderRaw.error === "string" ? olderRaw.error : "timeline error");
       const older = applyOlderPage(toSyncState(rec), olderRaw);
-      if (older.restart) toolTypes.clear();
       applySyncState(rec, older.state);
       if (older.changed || older.restart) changed = true;
       if (older.restart) break;
-      collectToolFileTypes(olderRaw.entries, toolTypes);
     }
 
-    const nextToolTypes = Array.from(toolTypes).sort();
-    const nextFileTypes = mergeFileTypes(collectFileTypes(rec.messages), nextToolTypes);
     let mutated = changed;
-    if (!sameStringArray(rec.toolFileTypes, nextToolTypes) || !sameStringArray(rec.fileTypes, nextFileTypes)) {
-      rec.toolFileTypes = nextToolTypes;
-      rec.fileTypes = nextFileTypes;
-      mutated = true;
-    }
     if (rec.fullyIndexed && !rec.olderCursor) {
       const nextUpdated = snap.updatedAt ?? null;
       const nextArchived = snap.archivedAt ?? null;
@@ -977,40 +920,26 @@ export class SessionHub {
   facets(): FacetsOutput {
     const homeDir = os.homedir();
     const directoryMap = new Map<string, DirectoryFacet>();
-    const typeMap = new Map<string, FileTypeFacet>();
     for (const rec of this.agents.values()) {
       const activity = lastReplyInfo(rec).at ?? activityTimestamp(rec);
-      if (rec.cwd) {
-        const existing = directoryMap.get(rec.cwd);
-        if (existing) {
-          existing.sessionCount++;
-          if (activity && (!existing.lastActiveAt || activity > existing.lastActiveAt)) existing.lastActiveAt = activity;
-        } else {
-          directoryMap.set(rec.cwd, {
-            key: rec.cwd,
-            label: displayDirectory(rec.cwd, homeDir),
-            cwd: rec.cwd,
-            sessionCount: 1,
-            lastActiveAt: activity,
-          });
-        }
-      }
-      for (const type of rec.fileTypes) {
-        const existing = typeMap.get(type);
-        if (existing) {
-          existing.sessionCount++;
-          if (activity && (!existing.lastActiveAt || activity > existing.lastActiveAt)) existing.lastActiveAt = activity;
-        } else {
-          typeMap.set(type, { type, sessionCount: 1, lastActiveAt: activity });
-        }
+      if (!rec.cwd) continue;
+      const existing = directoryMap.get(rec.cwd);
+      if (existing) {
+        existing.sessionCount++;
+        if (activity && (!existing.lastActiveAt || activity > existing.lastActiveAt)) existing.lastActiveAt = activity;
+      } else {
+        directoryMap.set(rec.cwd, {
+          key: rec.cwd,
+          label: displayDirectory(rec.cwd, homeDir),
+          cwd: rec.cwd,
+          sessionCount: 1,
+          lastActiveAt: activity,
+        });
       }
     }
     return {
       directories: Array.from(directoryMap.values()).sort(
         (a, b) => compareIsoDesc(a.lastActiveAt, b.lastActiveAt) || a.label.localeCompare(b.label),
-      ),
-      fileTypes: Array.from(typeMap.values()).sort(
-        (a, b) => b.sessionCount - a.sessionCount || a.type.localeCompare(b.type),
       ),
     };
   }
@@ -1067,7 +996,6 @@ export class SessionHub {
     const sinceMs = days === null ? null : Date.now() - days * DAY_MS;
     const projectKeys = input.projects && input.projects.length > 0 ? input.projects : null;
     const directories = input.directories && input.directories.length > 0 ? input.directories : null;
-    const fileTypes = input.fileTypes && input.fileTypes.length > 0 ? input.fileTypes : null;
     const limit = Math.min(200, Math.max(1, input.limit ?? 100));
     const rows: Array<{ session: SessionSummary; sortAt: string | null }> = [];
     for (const rec of this.agents.values()) {
@@ -1076,7 +1004,6 @@ export class SessionHub {
       const projectKey = projectKeyOf(rec);
       if (projectKeys && (!projectKey || !projectKeys.includes(projectKey))) continue;
       if (directories && (!rec.cwd || !directories.includes(rec.cwd))) continue;
-      if (fileTypes && !rec.fileTypes.some((type) => fileTypes.includes(type))) continue;
       if (sinceMs !== null) {
         const activity = activityTimestamp(rec);
         const activityMs = activity ? Date.parse(activity) : NaN;
@@ -1096,7 +1023,6 @@ export class SessionHub {
           updatedAt: rec.updatedAt,
           lastReplyAt: reply.at,
           lastReplyPreview: reply.preview,
-          fileTypes: rec.fileTypes.slice(0, 24),
           favorited: Boolean(favorite),
           note: favorite?.note ?? "",
           messageCount: rec.messages.length,
@@ -1113,7 +1039,6 @@ export class SessionHub {
     const sinceMs = days === null ? null : Date.now() - days * DAY_MS;
     const projectKeys = input.projects && input.projects.length > 0 ? input.projects : null;
     const directories = input.directories && input.directories.length > 0 ? input.directories : null;
-    const fileTypes = input.fileTypes && input.fileTypes.length > 0 ? input.fileTypes : null;
     const docs = Array.from(this.agents.values()).map((rec) => {
       const favorite = this.favorites.get(rec.id);
       return {
@@ -1124,7 +1049,6 @@ export class SessionHub {
         directory: rec.cwd,
         projectKey: projectKeyOf(rec),
         projectName: projectNameOf(rec),
-        fileTypes: rec.fileTypes,
         activityAt: activityTimestamp(rec),
         provider: rec.provider,
         status: rec.status,
@@ -1141,7 +1065,6 @@ export class SessionHub {
       sinceMs,
       projectKeys,
       directories,
-      fileTypes,
     });
     return {
       query: input.query,

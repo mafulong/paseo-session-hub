@@ -23,7 +23,6 @@ export const hubSessionSchema = z.object({
   status: z.string().nullable(),
   archived: z.boolean(),
   updatedAt: z.string().nullable(),
-  fileTypes: z.array(z.string()),
   favorited: z.boolean(),
   note: z.string(),
   matchCount: z.number().int(),
@@ -55,7 +54,6 @@ export const hubSearchRpc = defineRpc({
     days: z.number().int().min(1).max(3650).nullable().optional(),
     projects: z.array(z.string().max(500)).max(100).optional(),
     directories: z.array(z.string().max(1000)).max(100).optional(),
-    fileTypes: z.array(z.string().max(20)).max(50).optional(),
   }),
   output: z.object({
     query: z.string(),
@@ -93,7 +91,6 @@ export const hubSessionSummarySchema = z.object({
   updatedAt: z.string().nullable(),
   lastReplyAt: z.string().nullable(),
   lastReplyPreview: z.string().nullable(),
-  fileTypes: z.array(z.string()),
   favorited: z.boolean(),
   note: z.string(),
   messageCount: z.number().int(),
@@ -112,13 +109,6 @@ export const hubFacetsRpc = defineRpc({
         lastActiveAt: z.string().nullable(),
       }),
     ),
-    fileTypes: z.array(
-      z.object({
-        type: z.string(),
-        sessionCount: z.number().int(),
-        lastActiveAt: z.string().nullable(),
-      }),
-    ),
   }),
 });
 
@@ -129,7 +119,6 @@ export const hubSessionsRpc = defineRpc({
     days: z.number().int().min(1).max(3650).nullable().optional(),
     projects: z.array(z.string().max(500)).max(100).optional(),
     directories: z.array(z.string().max(1000)).max(100).optional(),
-    fileTypes: z.array(z.string().max(20)).max(50).optional(),
     limit: z.number().int().min(1).max(200).optional(),
   }),
   output: z.object({
@@ -227,10 +216,103 @@ export type HubSession = z.infer<typeof hubSessionSchema>;
 export type HubFavorite = z.infer<typeof hubFavoriteSchema>;
 export type HubProject = z.infer<typeof hubProjectsRpc.output>["projects"][number];
 export type HubDirectory = z.infer<typeof hubFacetsRpc.output>["directories"][number];
-export type HubFileType = z.infer<typeof hubFacetsRpc.output>["fileTypes"][number];
 export type HubFacets = z.infer<typeof hubFacetsRpc.output>;
 export type HubTemplate = z.infer<typeof hubTemplateSchema>;
 export type HubForkResult = z.infer<typeof hubForkRpc.output>;
 export type HubSessionSummary = z.infer<typeof hubSessionSummarySchema>;
 export type HubSyncResult = z.infer<typeof hubSyncRpc.output>;
 export type HubStatusResult = z.infer<typeof hubStatusRpc.output>;
+
+export const filesProjectSchema = z.object({
+  key: z.string(),
+  name: z.string(),
+  root: z.string(),
+  kind: z.string().nullable(),
+});
+
+export const filesProjectsRpc = defineRpc({
+  name: "files.projects",
+  input: z.object({}),
+  output: z.object({ projects: z.array(filesProjectSchema) }),
+});
+
+export const filesTreeEntrySchema = z.object({
+  name: z.string(),
+  path: z.string(),
+  type: z.enum(["dir", "file"]),
+  ext: z.string().nullable(),
+});
+
+export const filesTreeRpc = defineRpc({
+  name: "files.tree",
+  input: z.object({ projectKey: z.string().min(1), path: z.string().max(2000).optional() }),
+  output: z.object({
+    projectKey: z.string(),
+    path: z.string(),
+    entries: z.array(filesTreeEntrySchema),
+    truncated: z.boolean(),
+  }),
+});
+
+export const filesReadRpc = defineRpc({
+  name: "files.read",
+  input: z.object({ projectKey: z.string().min(1), path: z.string().min(1).max(2000) }),
+  output: z.object({
+    projectKey: z.string(),
+    path: z.string(),
+    name: z.string(),
+    ext: z.string(),
+    size: z.number().int(),
+    truncated: z.boolean(),
+    binary: z.boolean(),
+    content: z.string(),
+  }),
+});
+
+export const filesSearchMatchSchema = z.object({
+  line: z.number().int(),
+  text: z.string(),
+  highlights: z.array(hubHighlightSchema),
+});
+
+export const filesSearchFileSchema = z.object({
+  projectKey: z.string(),
+  projectName: z.string(),
+  path: z.string(),
+  name: z.string(),
+  ext: z.string(),
+  size: z.number().int(),
+  matchCount: z.number().int(),
+  matches: z.array(filesSearchMatchSchema),
+});
+
+export const filesSearchRpc = defineRpc({
+  name: "files.search",
+  input: z.object({
+    query: z.string().min(1).max(500),
+    projectKeys: z.array(z.string().max(200)).max(50).optional(),
+    extensions: z.array(z.string().max(20)).max(50).optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  }),
+  output: z.object({
+    query: z.string(),
+    totalFiles: z.number().int(),
+    truncated: z.boolean(),
+    tookMs: z.number(),
+    files: z.array(filesSearchFileSchema),
+  }),
+});
+
+export const filesExtensionsRpc = defineRpc({
+  name: "files.extensions",
+  input: z.object({ projectKeys: z.array(z.string().max(200)).max(50).optional() }),
+  output: z.object({
+    extensions: z.array(z.object({ ext: z.string(), count: z.number().int() })),
+    truncated: z.boolean(),
+  }),
+});
+
+export type FilesProject = z.infer<typeof filesProjectSchema>;
+export type FilesTreeEntry = z.infer<typeof filesTreeEntrySchema>;
+export type FilesSearchFile = z.infer<typeof filesSearchFileSchema>;
+export type FilesSearchMatch = z.infer<typeof filesSearchMatchSchema>;

@@ -188,7 +188,6 @@ async function main(): Promise<void> {
       { role: "user", text: "解释一下所有权（参考 notes.md）" },
       { role: "assistant", text: "所有权是 Rust 的核心概念。" },
       { role: "user", text: "另一个 sharedword 仅用于过滤测试" },
-      { role: "tool", text: "cmd/server/main.go" },
     ]);
 
     const hub = new SessionHub({ dataDir: dir, pageSize: 2, maxPagesPerCall: 2 });
@@ -266,26 +265,16 @@ async function main(): Promise<void> {
     assert.equal(projects.find((project) => project.key === "pk-agent-a")!.sessionCount, 1);
     assert.ok(projects.find((project) => project.key === "pk-agent-a")!.lastActiveAt! > projects.find((project) => project.key === "pk-agent-b")!.lastActiveAt!);
 
-    // Directory and file type filters plus facets
-    assert.deepEqual(hub.listSessions({ days: null }).sessions.find((item) => item.agentId === "agent-a")!.fileTypes, ["conf", "ts"]);
-    // Message text gives readme markdown; the tool call references a .go file even though no message mentions it.
-    assert.deepEqual(hub.listSessions({ days: null }).sessions.find((item) => item.agentId === "agent-b")!.fileTypes, ["go", "md"]);
-    assert.deepEqual(hub.search({ query: "sharedword", days: null, fileTypes: ["go"] }).sessions.map((s) => s.agentId), ["agent-b"]);
-    assert.deepEqual(hub.search({ query: "sharedword", days: null, fileTypes: ["md"] }).sessions.map((s) => s.agentId), ["agent-b"]);
-    assert.deepEqual(hub.search({ query: "sharedword", days: null, fileTypes: ["ts", "md"] }).sessions.map((s) => s.agentId).sort(), ["agent-a", "agent-b"]);
+    // Directory filters and facets
     assert.deepEqual(hub.search({ query: "sharedword", days: null, directories: ["/work/agent-a"] }).sessions.map((s) => s.agentId), ["agent-a"]);
     assert.equal(hub.search({ query: "sharedword", days: null, directories: ["/work/none"] }).totalSessions, 0);
-    assert.deepEqual(hub.search({ query: "sharedword", days: 30, directories: ["/work/agent-b"], fileTypes: ["md"] }).sessions.map((s) => s.agentId), ["agent-b"]);
-    assert.equal(hub.search({ query: "sharedword", days: 7, directories: ["/work/agent-b"], fileTypes: ["md"] }).totalSessions, 0);
+    assert.deepEqual(hub.search({ query: "sharedword", days: 30, directories: ["/work/agent-b"] }).sessions.map((s) => s.agentId), ["agent-b"]);
+    assert.equal(hub.search({ query: "sharedword", days: 7, directories: ["/work/agent-b"] }).totalSessions, 0);
     assert.deepEqual(hub.listSessions({ days: null, directories: ["/work/agent-b"] }).sessions.map((s) => s.agentId), ["agent-b"]);
-    assert.deepEqual(hub.listSessions({ days: null, fileTypes: ["conf"] }).sessions.map((s) => s.agentId), ["agent-a"]);
-    assert.equal(hub.listSessions({ days: 7, fileTypes: ["ts"] }).totalSessions, 0);
     const facets = hub.facets();
     assert.deepEqual(facets.directories.map((d) => d.key).sort(), ["/work/agent-a", "/work/agent-b"]);
     assert.ok(facets.directories.every((d) => d.sessionCount === 1));
     assert.equal(facets.directories.find((d) => d.key === "/work/agent-a")!.label, "/work/agent-a");
-    assert.deepEqual(facets.fileTypes.map((t) => t.type).sort(), ["conf", "go", "md", "ts"]);
-    assert.equal(facets.fileTypes.find((t) => t.type === "ts")!.sessionCount, 1);
 
     // Favorites and note search
     const saved = await hub.setFavorite("agent-a", "上线部署方案");
@@ -485,7 +474,6 @@ async function main(): Promise<void> {
     const legacySearch = legacyHub.search({ query: "legacyword", days: null });
     assert.equal(legacySearch.totalSessions, 1);
     assert.equal(legacySearch.sessions[0]!.agentId, "legacy-1");
-    assert.ok(legacySearch.sessions[0]!.fileTypes.includes("json"));
     await legacyHub.flush();
     assert.equal(fs.existsSync(shardFile(legacyDir, "legacy-1")), true);
     assert.equal(fs.existsSync(path.join(legacyDir, "index.json")), false);

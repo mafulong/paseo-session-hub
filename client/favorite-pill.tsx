@@ -96,14 +96,14 @@ function FavoritePopover({ agentId, theme, openScreen, close }: PluginComposerPi
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="打开收藏与搜索"
+          accessibilityLabel="打开会话搜索"
           onPress={() => {
             close();
             openScreen({ screenId: "hub" });
           }}
           style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: theme.colors.surface2 }}
         >
-          <Text style={{ color: theme.colors.foreground, fontSize: smallSize }}>打开收藏与搜索</Text>
+          <Text style={{ color: theme.colors.foreground, fontSize: smallSize }}>打开会话搜索</Text>
         </Pressable>
       </View>
     </View>

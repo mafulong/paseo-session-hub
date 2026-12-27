@@ -4,7 +4,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View, type TextStyle } from "react-native";
 import { hubFacetsRpc, hubForkRpc, hubProjectsRpc, hubSearchRpc, hubSessionsRpc, hubSyncRpc, type HubSession, type HubSessionSummary } from "../shared/contracts";
-import { useFavoriteActions, useHubSync, type SyncProgress } from "./favorites";
+import { invalidateHubQueries, useFavoriteActions, useHubSync, type SyncProgress } from "./favorites";
 import { formatRelativeTime, rangesForTerms } from "./format";
 
 type Theme = PluginScreenProps["theme"];
@@ -201,16 +201,6 @@ function SessionCard({
           <View style={badgeStyle}>
             <Text style={badgeTextStyle}>{item.messageCount + " 条消息"}</Text>
           </View>
-          {item.fileTypes.slice(0, 4).map((type) => (
-            <View key={type} style={badgeStyle}>
-              <Text style={badgeTextStyle}>{"." + type}</Text>
-            </View>
-          ))}
-          {item.fileTypes.length > 4 ? (
-            <View style={badgeStyle}>
-              <Text style={badgeTextStyle}>{"+" + (item.fileTypes.length - 4)}</Text>
-            </View>
-          ) : null}
         </View>
         <Text numberOfLines={2} style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16, fontWeight: "600" }}>
           {item.title}
@@ -293,18 +283,6 @@ function ResultCard({
           theme={theme}
           badge={item.matchCount > 0 ? item.matchCount + " 条消息匹配" : item.titleMatched ? "标题匹配" : undefined}
         />
-        {item.fileTypes.length > 0 ? (
-          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 5 }}>
-            {item.fileTypes.slice(0, 4).map((type) => (
-              <View key={type} style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.colors.surface2 }}>
-                <Text style={{ color: theme.colors.foregroundMuted, fontSize: small - 1 }}>{"." + type}</Text>
-              </View>
-            ))}
-            {item.fileTypes.length > 4 ? (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: small - 1 }}>{"+" + (item.fileTypes.length - 4)}</Text>
-            ) : null}
-          </View>
-        ) : null}
         {item.note ? (
           <Text numberOfLines={3} style={{ color: theme.colors.foreground, fontSize: base, lineHeight: base * 1.45 }}>
             <Text style={{ color: theme.colors.foregroundMuted }}>备注：</Text>
@@ -447,7 +425,6 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
   const [days, setDays] = useState<number | null>(DEFAULT_DAYS);
   const [selectedProjects, setSelectedProjects] = useState<string[]>([]);
   const [selectedDirectories, setSelectedDirectories] = useState<string[]>([]);
-  const [selectedFileTypes, setSelectedFileTypes] = useState<string[]>([]);
   const [editing, setEditing] = useState<{ agentId: string; title: string; draft: string } | null>(null);
   const [mutatingId, setMutatingId] = useState<string | null>(null);
   const [forkingId, setForkingId] = useState<string | null>(null);
@@ -475,14 +452,11 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
     duplicateProjectNames.has(project.name) && project.cwd ? project.name + " · " + project.cwd : project.name;
   const facetsQuery = useQuery({ queryKey: ["session-hub", "facets"], queryFn: () => facetsRpc({}), staleTime: 10000 });
   const directoryOptions = facetsQuery.data?.directories ?? [];
-  const fileTypeOptions = facetsQuery.data?.fileTypes ?? [];
   const selectedProjectKey = selectedProjects.slice().sort().join("\u0001");
   const selectedDirectoryKey = selectedDirectories.slice().sort().join("\u0001");
-  const selectedFileTypeKey = selectedFileTypes.slice().sort().join("\u0001");
   const directoryFilter = selectedDirectories.length > 0 ? { directories: selectedDirectories } : {};
-  const fileTypeFilter = selectedFileTypes.length > 0 ? { fileTypes: selectedFileTypes } : {};
   const results = useQuery({
-    queryKey: ["session-hub", "search", debouncedQuery, favoritesOnly, days, selectedProjectKey, selectedDirectoryKey, selectedFileTypeKey],
+    queryKey: ["session-hub", "search", debouncedQuery, favoritesOnly, days, selectedProjectKey, selectedDirectoryKey],
     queryFn: () =>
       search({
         query: debouncedQuery,
@@ -491,14 +465,13 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
         days,
         ...(selectedProjects.length > 0 ? { projects: selectedProjects } : {}),
         ...directoryFilter,
-        ...fileTypeFilter,
       }),
     enabled: searching,
     placeholderData: keepPreviousData,
     staleTime: 3000,
   });
   const sessionsQuery = useQuery({
-    queryKey: ["session-hub", "sessions", favoritesOnly, days, selectedProjectKey, selectedDirectoryKey, selectedFileTypeKey],
+    queryKey: ["session-hub", "sessions", favoritesOnly, days, selectedProjectKey, selectedDirectoryKey],
     queryFn: () =>
       sessionsRpc({
         favoritesOnly,
@@ -506,7 +479,6 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
         limit: 100,
         ...(selectedProjects.length > 0 ? { projects: selectedProjects } : {}),
         ...directoryFilter,
-        ...fileTypeFilter,
       }),
     enabled: !searching,
     placeholderData: keepPreviousData,
@@ -515,10 +487,9 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
   const timeLabel = days === null ? "全部时间" : "最近 " + days + " 天";
   const projectLabel = selectedProjects.length === 0 ? "全部项目" : "已选 " + selectedProjects.length + " 个项目";
   const directoryLabel = selectedDirectories.length === 0 ? "" : "已选 " + selectedDirectories.length + " 个目录";
-  const fileTypeLabel = selectedFileTypes.length === 0 ? "" : "类型 " + selectedFileTypes.map((type) => "." + type).join("/");
-  const filterSummary = [timeLabel, projectLabel, directoryLabel, fileTypeLabel].filter(Boolean).join(" · ");
+  const filterSummary = [timeLabel, projectLabel, directoryLabel].filter(Boolean).join(" · ");
   const hasActiveFilters =
-    favoritesOnly || days !== DEFAULT_DAYS || selectedProjects.length > 0 || selectedDirectories.length > 0 || selectedFileTypes.length > 0;
+    favoritesOnly || days !== DEFAULT_DAYS || selectedProjects.length > 0 || selectedDirectories.length > 0;
 
   const padding = layout.compact ? 12 : 20;
   const base = theme.fontSize?.base ?? 14;
@@ -540,16 +511,11 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
     setSelectedDirectories((current) => (current.includes(key) ? current.filter((item) => item !== key) : [...current, key]));
   }, []);
 
-  const toggleFileType = useCallback((type: string) => {
-    setSelectedFileTypes((current) => (current.includes(type) ? current.filter((item) => item !== type) : [...current, type]));
-  }, []);
-
   const resetFilters = useCallback(() => {
     setFavoritesOnly(false);
     setDays(DEFAULT_DAYS);
     setSelectedProjects([]);
     setSelectedDirectories([]);
-    setSelectedFileTypes([]);
   }, []);
 
   const openEditor = useCallback((agentId: string, title: string, note: string) => {
@@ -585,7 +551,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
       try {
         const result = await forkAgent({ agentId });
         toast.show("已创建 Fork 会话：" + result.title, { variant: "success" });
-        await queryClient.invalidateQueries({ queryKey: ["session-hub"] });
+        await invalidateHubQueries(queryClient);
         if (navigation?.openAgent) navigation.openAgent({ agentId: result.agentId });
         else toast.show("新会话已创建，可在工作区侧边栏打开", { variant: "info" });
       } catch (error) {
@@ -613,7 +579,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
   async function refreshNow() {
     try {
       await syncNow({ budgetMs: 1800 });
-      await queryClient.invalidateQueries({ queryKey: ["session-hub"] });
+      await invalidateHubQueries(queryClient);
       toast.show("已刷新索引", { variant: "success" });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "刷新失败");
@@ -701,12 +667,12 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
           </Pressable>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="打开常见文案管理"
+            accessibilityLabel="打开快捷文案"
             onPress={() => openScreen({ screenId: "templates" })}
             style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8, backgroundColor: theme.colors.surface2 }}
           >
             <Icon name="FileText" size={12} color={theme.colors.foreground} />
-            <Text style={{ color: theme.colors.foreground, fontSize: small }}>文案</Text>
+            <Text style={{ color: theme.colors.foreground, fontSize: small }}>快捷文案</Text>
           </Pressable>
         </View>
         <View style={{ gap: 8 }}>
@@ -720,7 +686,10 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
                     active={days === option.value}
                     theme={theme}
                     accessibilityLabel={"时间筛选 " + option.label}
-                    onPress={() => setDays(option.value)}
+                    onPress={() => {
+                      setDays(option.value);
+                      toast.show(option.value === null ? "时间范围：全部时间" : "时间范围：最近 " + option.value + " 天", { durationMs: 1600 });
+                    }}
                   />
                 ))}
               </View>
@@ -766,30 +735,6 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
                       theme={theme}
                       accessibilityLabel={"目录筛选 " + directory.label}
                       onPress={() => toggleDirectory(directory.key)}
-                    />
-                  ))}
-                </View>
-              </View>
-            ) : null}
-            {fileTypeOptions.length > 0 ? (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <Text style={{ width: 30, color: theme.colors.foregroundMuted, fontSize: small }}>类型</Text>
-                <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                  <FilterChip
-                    label="全部"
-                    active={selectedFileTypes.length === 0}
-                    theme={theme}
-                    accessibilityLabel="类型筛选 全部"
-                    onPress={() => setSelectedFileTypes([])}
-                  />
-                  {fileTypeOptions.map((option) => (
-                    <FilterChip
-                      key={option.type}
-                      label={"." + option.type}
-                      active={selectedFileTypes.includes(option.type)}
-                      theme={theme}
-                      accessibilityLabel={"类型筛选 ." + option.type}
-                      onPress={() => toggleFileType(option.type)}
                     />
                   ))}
                 </View>
@@ -908,7 +853,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
             ) : (
               <InfoCard
                 title="没有符合条件的会话"
-                body={"当前筛选：" + filterSummary + "。可以切换到更长时间范围（例如 30 天 或 全部），或放宽项目/目录/类型筛选。"}
+                body={"当前筛选：" + filterSummary + "。可以切换到更长时间范围（例如 30 天 或 全部），或放宽项目/目录筛选。"}
                 theme={theme}
               />
             )

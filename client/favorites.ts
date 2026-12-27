@@ -1,7 +1,20 @@
 import { useRpc } from "@getpaseo/plugin/client";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
-import { hubFavoriteRemoveRpc, hubFavoriteSetRpc, hubFavoritesListRpc, hubSyncRpc, type HubFavorite } from "../shared/contracts";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { hubFavoriteRemoveRpc, hubFavoriteSetRpc, hubFavoritesListRpc, hubSyncRpc, type HubFavorite, type HubSyncResult } from "../shared/contracts";
+
+/**
+ * Invalidates hub data (sessions, search results, favorites, projects, facets) without touching
+ * the file browser or template queries, so background indexing does not refetch unrelated data.
+ */
+export function invalidateHubQueries(queryClient: QueryClient): Promise<void> {
+  return queryClient.invalidateQueries({
+    predicate: (query) => {
+      const [root, scope] = query.queryKey;
+      return root === "session-hub" && scope !== "files" && scope !== "templates";
+    },
+  });
+}
 
 export function useFavoritesQuery() {
   const list = useRpc(hubFavoritesListRpc);
@@ -12,7 +25,7 @@ export function useFavoriteActions() {
   const queryClient = useQueryClient();
   const setFavorite = useRpc(hubFavoriteSetRpc);
   const removeFavorite = useRpc(hubFavoriteRemoveRpc);
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["session-hub"] });
+  const invalidate = () => invalidateHubQueries(queryClient);
   return {
     async save(agentId: string, note: string): Promise<HubFavorite> {
       const result = await setFavorite({ agentId, note });
@@ -33,63 +46,107 @@ export interface SyncProgress {
   pending: number;
 }
 
+type SyncRpc = (input: { budgetMs?: number }) => Promise<HubSyncResult>;
+
 function sameProgress(a: SyncProgress | null, b: SyncProgress): boolean {
-  return !!a && a.totalAgents === b.totalAgents && a.indexedAgents === b.indexedAgents && a.totalMessages === b.totalMessages && a.pending === b.pending;
+  return (
+    !!a &&
+    a.totalAgents === b.totalAgents &&
+    a.indexedAgents === b.indexedAgents &&
+    a.totalMessages === b.totalMessages &&
+    a.pending === b.pending
+  );
 }
 
 /**
- * Keeps the daemon-side conversation index warm. Runs a short sync RPC, waits briefly while a
- * backfill is in progress, and settles to a low-frequency heartbeat when everything is indexed.
+ * Keeps the daemon-side conversation index warm. The sidebar entry and the session search screen
+ * both call useHubSync, so the polling loop, progress state and query invalidation are shared at
+ * module scope: with no subscribers the loop stops, with one or more it runs exactly one sync RPC
+ * loop, polling quickly while a backfill is pending and settling to a 5s heartbeat afterwards.
  */
+let syncRpc: SyncRpc | null = null;
+let syncQueryClient: QueryClient | null = null;
+let syncProgress: SyncProgress | null = null;
+const syncListeners = new Set<(progress: SyncProgress | null) => void>();
+let syncRunning = false;
+let syncToken = 0;
+let syncTimer: ReturnType<typeof setTimeout> | null = null;
+let lastInvalidateAt = 0;
+
+function emitSyncProgress(): void {
+  for (const listener of syncListeners) listener(syncProgress);
+}
+
+function clearSyncTimer(): void {
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+}
+
+function scheduleSync(delay: number, token: number): void {
+  clearSyncTimer();
+  syncTimer = setTimeout(() => {
+    syncTimer = null;
+    void runSync(token);
+  }, delay);
+}
+
+async function runSync(token: number): Promise<void> {
+  const rpc = syncRpc;
+  if (!rpc) return;
+  try {
+    const result = await rpc({ budgetMs: 1200 });
+    if (token !== syncToken || !syncRunning) return;
+    const next: SyncProgress = {
+      totalAgents: result.totalAgents,
+      indexedAgents: result.indexedAgents,
+      totalMessages: result.totalMessages,
+      pending: result.pending,
+    };
+    if (!sameProgress(syncProgress, next)) {
+      syncProgress = next;
+      emitSyncProgress();
+    }
+    const now = Date.now();
+    if (result.changed && (result.pending === 0 || now - lastInvalidateAt > 4000)) {
+      lastInvalidateAt = now;
+      if (syncQueryClient) void invalidateHubQueries(syncQueryClient);
+    }
+    scheduleSync(result.pending > 0 ? 60 : 5000, token);
+  } catch {
+    if (token === syncToken && syncRunning) scheduleSync(10000, token);
+  }
+}
+
+function startSyncLoop(): void {
+  if (syncRunning) return;
+  syncRunning = true;
+  syncToken++;
+  void runSync(syncToken);
+}
+
+function stopSyncLoop(): void {
+  syncRunning = false;
+  syncToken++;
+  clearSyncTimer();
+  syncProgress = null;
+}
+
 export function useHubSync(): SyncProgress | null {
   const sync = useRpc(hubSyncRpc);
   const queryClient = useQueryClient();
-  const syncRef = useRef(sync);
-  syncRef.current = sync;
-  const [tick, setTick] = useState(0);
-  const [progress, setProgress] = useState<SyncProgress | null>(null);
-  const aliveRef = useRef(true);
-  const lastInvalidateRef = useRef(0);
-
+  const [progress, setProgress] = useState<SyncProgress | null>(syncProgress);
+  syncRpc = sync;
+  syncQueryClient = queryClient;
   useEffect(() => {
-    aliveRef.current = true;
+    syncListeners.add(setProgress);
+    setProgress(syncProgress);
+    startSyncLoop();
     return () => {
-      aliveRef.current = false;
+      syncListeners.delete(setProgress);
+      if (syncListeners.size === 0) stopSyncLoop();
     };
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const schedule = (delay: number) => {
-      if (!cancelled && aliveRef.current) timer = setTimeout(() => setTick((value) => value + 1), delay);
-    };
-    void (async () => {
-      try {
-        const result = await syncRef.current({ budgetMs: 1200 });
-        if (cancelled) return;
-        const next: SyncProgress = {
-          totalAgents: result.totalAgents,
-          indexedAgents: result.indexedAgents,
-          totalMessages: result.totalMessages,
-          pending: result.pending,
-        };
-        setProgress((previous) => (sameProgress(previous, next) ? previous : next));
-        const now = Date.now();
-        if (result.changed && (result.pending === 0 || now - lastInvalidateRef.current > 4000)) {
-          lastInvalidateRef.current = now;
-          void queryClient.invalidateQueries({ queryKey: ["session-hub"] });
-        }
-        schedule(result.pending > 0 ? 60 : 5000);
-      } catch {
-        schedule(10000);
-      }
-    })();
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [tick, queryClient]);
-
+  }, [queryClient]);
   return progress;
 }

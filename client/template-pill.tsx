@@ -31,7 +31,7 @@ function TemplatePopover({ agentId, theme, close, openScreen }: PluginComposerPi
 
   return (
     <View style={{ padding: 12, gap: 8 }}>
-      <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: base }}>常见文案</Text>
+      <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: base }}>快捷文案</Text>
       {templatesQuery.isPending && !templatesQuery.data ? (
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>正在读取…</Text>
       ) : templates.length === 0 ? (
@@ -77,8 +77,8 @@ export function TemplatePill({ openPopover }: PluginComposerPillItemProps) {
   return (
     <ComposerPill
       icon="FileText"
-      label="文案"
-      title="快速插入常见文案"
+      label="快捷文案"
+      title="快速插入快捷文案"
       onPress={() => openPopover(TemplatePopover)}
     />
   );

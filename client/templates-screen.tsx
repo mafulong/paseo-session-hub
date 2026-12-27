@@ -104,7 +104,7 @@ export function TemplatesScreen({ theme, layout }: PluginScreenProps) {
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       <View style={{ padding, gap: 10, borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: small, lineHeight: small * 1.5 }}>
-          在这里维护常见文案。打开任意会话，点击输入框上方的「文案」胶囊即可选择并插入到输入框。
+          在这里维护快捷文案。打开任意会话，点击输入框上方的「快捷文案」胶囊即可选择并插入到输入框。
         </Text>
         <View style={{ flexDirection: "row" }}>
           <SmallButton label="新建文案" icon="Plus" theme={theme} primary onPress={openCreate} />
@@ -129,7 +129,7 @@ export function TemplatesScreen({ theme, layout }: PluginScreenProps) {
           contentContainerStyle={{ padding, gap: 10, paddingBottom: padding * 2 }}
           ListEmptyComponent={
             <View style={{ padding: 16, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1, gap: 8 }}>
-              <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16, fontWeight: "600" }}>还没有常见文案</Text>
+              <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16, fontWeight: "600" }}>还没有快捷文案</Text>
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: base, lineHeight: base * 1.5 }}>
                 点击上方「新建文案」添加，例如：代码review，不要过度设计和改动，确保逻辑正确。
               </Text>

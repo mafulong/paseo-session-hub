@@ -4,10 +4,7 @@ import {
   applyTailPage,
   buildForkTranscript,
   buildSnippet,
-  collectFileTypes,
-  collectToolFileTypes,
   emptyCursor,
-  extractFileTypes,
   messageFromEntry,
   searchDocs,
   splitTerms,
@@ -133,7 +130,6 @@ assert.deepEqual(extracted, { seq: 3, role: "assistant", text: "hello", ts: "202
       fallbackTitle: "",
       cwd: "/work/app",
       directory: "/work/app",
-      fileTypes: ["ts", "json"],
       projectKey: "p-app",
       projectName: "app",
       activityAt: "2026-01-02T00:00:00.000Z",
@@ -155,7 +151,6 @@ assert.deepEqual(extracted, { seq: 3, role: "assistant", text: "hello", ts: "202
       fallbackTitle: "",
       cwd: "/work/other",
       directory: "/work/other",
-      fileTypes: ["md"],
       projectKey: "p-other",
       projectName: "other",
       activityAt: "2026-01-03T00:00:00.000Z",
@@ -173,7 +168,6 @@ assert.deepEqual(extracted, { seq: 3, role: "assistant", text: "hello", ts: "202
       fallbackTitle: "",
       cwd: null,
       directory: null,
-      fileTypes: ["py"],
       projectKey: "p-cross",
       projectName: "cross",
       activityAt: null,
@@ -191,7 +185,6 @@ assert.deepEqual(extracted, { seq: 3, role: "assistant", text: "hello", ts: "202
       fallbackTitle: "",
       cwd: null,
       directory: "/work/solo",
-      fileTypes: ["go"],
       projectKey: "p-solo",
       projectName: "solo",
       activityAt: null,
@@ -239,17 +232,11 @@ assert.deepEqual(extracted, { seq: 3, role: "assistant", text: "hello", ts: "202
   assert.equal(searchDocs(docs, "kubernetes", { projectKeys: ["p-app"] }).hits[0]!.project, "app");
   assert.deepEqual(searchDocs(docs, "alpha beta", { projectKeys: ["p-cross", "p-solo"] }).hits.map((h) => h.agentId), ["a3"]);
   assert.equal(searchDocs(docs, "kubernetes", { sinceMs: Date.parse("2026-01-03T00:00:00.000Z"), projectKeys: ["p-app"] }).totalSessions, 0);
-  // directory filter and file type filter (any selected type matches)
+  // directory filter and combined directory + time filters
   assert.deepEqual(searchDocs(docs, "kubernetes", { directories: ["/work/app"] }).hits.map((h) => h.agentId), ["a1"]);
   assert.equal(searchDocs(docs, "kubernetes", { directories: ["/work/nope"] }).totalSessions, 0);
-  assert.deepEqual(searchDocs(docs, "kubernetes", { fileTypes: ["md"] }).hits.map((h) => h.agentId), ["a2"]);
-  assert.deepEqual(searchDocs(docs, "kubernetes", { fileTypes: ["ts", "md"] }).hits.map((h) => h.agentId).sort(), ["a1", "a2"]);
-  assert.deepEqual(searchDocs(docs, "alpha beta", { fileTypes: ["py"] }).hits.map((h) => h.agentId), ["a3"]);
-  assert.equal(searchDocs(docs, "kubernetes", { fileTypes: ["go"] }).totalSessions, 0);
-  assert.deepEqual(chinese.hits[0]!.fileTypes, ["ts", "json"]);
-  // combined filters: directory + type + time
   assert.deepEqual(
-    searchDocs(docs, "kubernetes", { directories: ["/work/app"], fileTypes: ["ts"], sinceMs: Date.parse("2026-01-02T00:00:00.000Z") }).hits.map((h) => h.agentId),
+    searchDocs(docs, "kubernetes", { directories: ["/work/app"], sinceMs: Date.parse("2026-01-02T00:00:00.000Z") }).hits.map((h) => h.agentId),
     ["a1"],
   );
   // empty query
@@ -280,28 +267,6 @@ assert.deepEqual(extracted, { seq: 3, role: "assistant", text: "hello", ts: "202
   assert.ok(truncated.length < 2300);
 }
 
-// extractFileTypes
-{
-  assert.deepEqual(extractFileTypes("修改 src/app.ts 和 README.md，参考 https://example.com/a.json"), ["md", "ts"]);
-  assert.deepEqual(extractFileTypes("配置在 config.YAML 与 .env，还有 Dockerfile"), ["env", "yaml"]);
-  assert.deepEqual(extractFileTypes("版本 1.2.3，示例 e.g. this，域名 example.com"), []);
-  assert.deepEqual(extractFileTypes("没有文件"), []);
-  assert.deepEqual(extractFileTypes("修改 go.mod 和 go.sum 后运行 go test，日志在 run.jsonl，构建产物 app.wasm"), ["go", "jsonl", "wasm"]);
-  assert.deepEqual(collectFileTypes([{ text: "a.vue" }, { text: "b.py" }, { text: "c.VUE" }]), ["py", "vue"]);
-
-  // tool call entries contribute extensions without becoming searchable messages
-  const toolTypes = new Set<string>();
-  collectToolFileTypes(
-    [
-      { seqStart: 1, item: { type: "reasoning", text: "thinking about main.go" } },
-      { seqStart: 2, item: { type: "tool_call", callId: "c1", name: "read", detail: { type: "read", filePath: "cmd/server/main.go", nested: { text: "pkg/util.go" } } } },
-      { seqStart: 3, item: { type: "tool_call", callId: "c2", name: "edit", detail: { type: "edit", filePath: "README.md" } } },
-    ],
-    toolTypes,
-  );
-  assert.deepEqual(Array.from(toolTypes).sort(), ["go", "md"]);
-}
-
 // search performance sanity on a larger corpus
 {
   const words = ["部署", "数据库", "kubernetes", "迁移", "性能优化", "缓存", "Nginx", "observability"];
@@ -314,7 +279,7 @@ assert.deepEqual(extracted, { seq: 3, role: "assistant", text: "hello", ts: "202
       totalChars += text.length;
       messages.push({ seq: i, role: (i % 2 === 0 ? "assistant" : "user") as "assistant" | "user", text, ts: null, lower: text.toLowerCase() });
     }
-    bigDocs.push({ agentId: "doc-" + d, title: "会话 " + d, fallbackTitle: "", cwd: "/w/" + d, directory: "/w/" + d, fileTypes: ["ts"], projectKey: "pk-" + d, projectName: "proj-" + d, activityAt: new Date().toISOString(), provider: "claude", status: "idle", archived: false, updatedAt: null, note: "", favorited: d < 3, messages });
+    bigDocs.push({ agentId: "doc-" + d, title: "会话 " + d, fallbackTitle: "", cwd: "/w/" + d, directory: "/w/" + d, projectKey: "pk-" + d, projectName: "proj-" + d, activityAt: new Date().toISOString(), provider: "claude", status: "idle", archived: false, updatedAt: null, note: "", favorited: d < 3, messages });
   }
   const startedRare = Date.now();
   const rare = searchDocs(bigDocs, "zzzzmarker");

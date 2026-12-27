@@ -1,9 +1,15 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { FilesService, listProjectDirectory, readProjectFile, searchProjectFiles, type ProjectListLike } from "./server/files";
 import { forkSession, type ForkPaseoLike } from "./server/fork";
 import { SessionHub, type PaseoLike } from "./server/hub";
 import {
   hubFavoriteRemoveRpc,
   hubFavoriteSetRpc,
+  filesExtensionsRpc,
+  filesProjectsRpc,
+  filesReadRpc,
+  filesSearchRpc,
+  filesTreeRpc,
   hubFacetsRpc,
   hubFavoritesListRpc,
   hubForkRpc,
@@ -19,8 +25,23 @@ import {
 
 export default function contribute(server: PluginServerContext) {
   const hub = new SessionHub();
+  const files = new FilesService();
 
   server.handle(hubSearchRpc, (input) => hub.search(input));
+  server.handle(filesProjectsRpc, async (_input, context) => ({ projects: await files.listProjects(context.paseo as unknown as ProjectListLike) }));
+  server.handle(filesTreeRpc, async (input, context) => {
+    const project = await files.requireProject(context.paseo as unknown as ProjectListLike, input.projectKey);
+    return listProjectDirectory(project, input.path ?? "");
+  });
+  server.handle(filesReadRpc, async (input, context) => {
+    const project = await files.requireProject(context.paseo as unknown as ProjectListLike, input.projectKey);
+    return readProjectFile(project, input.path);
+  });
+  server.handle(filesSearchRpc, async (input, context) => {
+    const projects = await files.searchProjects(context.paseo as unknown as ProjectListLike, input.projectKeys);
+    return searchProjectFiles(projects, input);
+  });
+  server.handle(filesExtensionsRpc, async (input, context) => files.extensions(context.paseo as unknown as ProjectListLike, input.projectKeys));
   server.handle(hubSessionsRpc, (input) => hub.listSessions(input));
   server.handle(hubFavoritesListRpc, () => ({ favorites: hub.listFavorites() }));
   server.handle(hubProjectsRpc, () => ({ projects: hub.projects() }));
