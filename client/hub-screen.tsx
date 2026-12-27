@@ -1,11 +1,12 @@
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { FlatList, Icon, Loading, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View, type TextStyle } from "react-native";
 import { hubFacetsRpc, hubForkRpc, hubProjectsRpc, hubSearchRpc, hubSessionsRpc, hubSyncRpc, type HubSession, type HubSessionSummary } from "../shared/contracts";
 import { invalidateHubQueries, useFavoriteActions, useHubSync, type SyncProgress } from "./favorites";
 import { formatRelativeTime, rangesForTerms } from "./format";
+import { useImmediatePress } from "./press";
 
 type Theme = PluginScreenProps["theme"];
 
@@ -61,12 +62,14 @@ function ActionButton({
   disabled?: boolean;
 }) {
   const foreground = primary ? theme.colors.accentForeground : danger ? theme.colors.statusDanger : theme.colors.foreground;
+  const fire = useImmediatePress(onPress);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
       disabled={disabled}
-      onPress={onPress}
+      onPressIn={fire}
+      onPress={fire}
       style={{
         flexDirection: "row",
         alignItems: "center",
@@ -79,7 +82,7 @@ function ActionButton({
       }}
     >
       {icon ? <Icon name={icon} size={13} color={foreground} /> : null}
-      <Text style={{ color: foreground, fontSize: theme.fontSize?.sm ?? 12, fontWeight: primary ? "600" : "500" }}>{label}</Text>
+      <Text pointerEvents="none" style={{ color: foreground, fontSize: theme.fontSize?.sm ?? 12, fontWeight: primary ? "600" : "500" }}>{label}</Text>
     </Pressable>
   );
 }
@@ -98,25 +101,102 @@ function FilterChip({
   accessibilityLabel: string;
 }) {
   const small = theme.fontSize?.sm ?? 12;
+  const fire = useImmediatePress(onPress);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ selected: active }}
-      onPress={onPress}
+      onPressIn={fire}
+      onPress={fire}
       style={{
-        paddingHorizontal: 10,
-        paddingVertical: 4,
+        minHeight: 30,
+        justifyContent: "center",
+        paddingHorizontal: 12,
+        paddingVertical: 5,
         borderRadius: 999,
         borderWidth: 1,
         borderColor: active ? theme.colors.accent : theme.colors.border,
         backgroundColor: active ? theme.colors.accent : "transparent",
       }}
     >
-      <Text style={{ color: active ? theme.colors.accentForeground : theme.colors.foregroundMuted, fontSize: small, fontWeight: active ? "600" : "500" }}>{label}</Text>
+      <Text pointerEvents="none" style={{ color: active ? theme.colors.accentForeground : theme.colors.foregroundMuted, fontSize: small, fontWeight: active ? "600" : "500" }}>
+        {label}
+      </Text>
     </Pressable>
   );
 }
+
+const TimeRangeOption = memo(function TimeRangeOption({
+  label,
+  active,
+  value,
+  theme,
+  onSelect,
+}: {
+  label: string;
+  active: boolean;
+  value: number | null;
+  theme: Theme;
+  onSelect: (value: number | null) => void;
+}) {
+  const small = theme.fontSize?.sm ?? 12;
+  const fire = useImmediatePress(() => onSelect(value));
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={"时间筛选 " + label}
+      accessibilityState={{ selected: active }}
+      onPressIn={fire}
+      onPress={fire}
+      style={{
+        minHeight: 34,
+        minWidth: 54,
+        paddingHorizontal: 14,
+        paddingVertical: 7,
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: active ? theme.colors.accent : theme.colors.border,
+        backgroundColor: active ? theme.colors.accent : theme.colors.surface1,
+      }}
+    >
+      <Text pointerEvents="none" style={{ color: active ? theme.colors.accentForeground : theme.colors.foreground, fontSize: small, fontWeight: active ? "700" : "500" }}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+});
+
+const TimeRangeSelector = memo(function TimeRangeSelector({
+  value,
+  theme,
+  onSelect,
+}: {
+  value: number | null;
+  theme: Theme;
+  onSelect: (value: number | null) => void;
+}) {
+  const small = theme.fontSize?.sm ?? 12;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>时间范围</Text>
+      <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        {DAY_OPTIONS.map((option) => (
+          <TimeRangeOption
+            key={option.label}
+            label={option.label}
+            active={value === option.value}
+            value={option.value}
+            theme={theme}
+            onSelect={onSelect}
+          />
+        ))}
+      </View>
+    </View>
+  );
+});
 
 function MetaLine({
   item,
@@ -178,6 +258,7 @@ function SessionCard({
   onToggleFavorite: () => void;
   onFork: () => void;
 }) {
+  const fireOpen = useImmediatePress(onOpen);
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
   const replyTime = item.lastReplyAt ? "最后回复 " + formatRelativeTime(item.lastReplyAt) : formatRelativeTime(item.updatedAt);
@@ -186,7 +267,7 @@ function SessionCard({
   const badgeTextStyle = { color: theme.colors.foregroundMuted, fontSize: small - 1 } as const;
   return (
     <View style={cardStyle(theme)}>
-      <Pressable accessibilityRole="button" accessibilityLabel={"打开会话 " + item.title} onPress={onOpen} style={{ gap: 6 }}>
+      <Pressable accessibilityRole="button" accessibilityLabel={"打开会话 " + item.title} onPressIn={fireOpen} onPress={fireOpen} style={{ gap: 6 }}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
           {item.archived ? (
             <View style={badgeStyle}>
@@ -265,13 +346,14 @@ function ResultCard({
   onFork: () => void;
   onEditNote: () => void;
 }) {
+  const fireOpen = useImmediatePress(onOpen);
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
   const titleRanges = rangesForTerms(item.title, terms);
   const noteRanges = rangesForTerms(item.note, terms);
   return (
     <View style={cardStyle(theme)}>
-      <Pressable accessibilityRole="button" accessibilityLabel={"打开会话 " + item.title} onPress={onOpen} style={{ gap: 6 }}>
+      <Pressable accessibilityRole="button" accessibilityLabel={"打开会话 " + item.title} onPressIn={fireOpen} onPress={fireOpen} style={{ gap: 6 }}>
         <Highlighted
           text={item.title}
           ranges={titleRanges}
@@ -297,7 +379,8 @@ function ResultCard({
               key={item.agentId + "-" + match.seq}
               accessibilityRole="button"
               accessibilityLabel={"打开匹配的消息并跳转到会话 " + item.title}
-              onPress={onOpen}
+              onPressIn={fireOpen}
+              onPress={fireOpen}
               style={{ flexDirection: "row", gap: 8, padding: 8, borderRadius: 8, backgroundColor: theme.colors.surface2 }}
             >
               <Text style={{ width: 32, color: theme.colors.foregroundMuted, fontSize: small, fontWeight: "600", paddingTop: 1 }}>
@@ -429,6 +512,8 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
   const [mutatingId, setMutatingId] = useState<string | null>(null);
   const [forkingId, setForkingId] = useState<string | null>(null);
   const toast = useToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
   const queryClient = useQueryClient();
   const progress = useHubSync();
   const search = useRpc(hubSearchRpc);
@@ -469,6 +554,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
     enabled: searching,
     placeholderData: keepPreviousData,
     staleTime: 3000,
+    gcTime: 30000,
   });
   const sessionsQuery = useQuery({
     queryKey: ["session-hub", "sessions", favoritesOnly, days, selectedProjectKey, selectedDirectoryKey],
@@ -483,6 +569,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
     enabled: !searching,
     placeholderData: keepPreviousData,
     staleTime: 3000,
+    gcTime: 30000,
   });
   const timeLabel = days === null ? "全部时间" : "最近 " + days + " 天";
   const projectLabel = selectedProjects.length === 0 ? "全部项目" : "已选 " + selectedProjects.length + " 个项目";
@@ -503,12 +590,56 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
     [navigation, toast],
   );
 
-  const toggleProject = useCallback((key: string) => {
-    setSelectedProjects((current) => (current.includes(key) ? current.filter((item) => item !== key) : [...current, key]));
+  const toggleProject = useCallback(
+    (key: string) => {
+      const exists = selectedProjects.includes(key);
+      const next = exists ? selectedProjects.filter((item) => item !== key) : [...selectedProjects, key];
+      setSelectedProjects(next);
+      const name = projectOptions.find((project) => project.key === key)?.name ?? key;
+      toastRef.current.show(
+        next.length === 0 ? "项目筛选：全部项目" : (exists ? "已取消项目：" : "已选择项目：") + name,
+        { durationMs: 1500 },
+      );
+    },
+    [projectOptions, selectedProjects],
+  );
+
+  const clearProjectFilter = useCallback(() => {
+    setSelectedProjects([]);
+    toastRef.current.show("项目筛选：全部项目", { durationMs: 1500 });
   }, []);
 
-  const toggleDirectory = useCallback((key: string) => {
-    setSelectedDirectories((current) => (current.includes(key) ? current.filter((item) => item !== key) : [...current, key]));
+  const toggleDirectory = useCallback(
+    (key: string) => {
+      const exists = selectedDirectories.includes(key);
+      const next = exists ? selectedDirectories.filter((item) => item !== key) : [...selectedDirectories, key];
+      setSelectedDirectories(next);
+      const directory = directoryOptions.find((item) => item.key === key);
+      const label = directory?.label ?? key;
+      toastRef.current.show(
+        next.length === 0 ? "目录筛选：全部目录" : (exists ? "已取消目录：" : "已选择目录：") + label,
+        { durationMs: 1500 },
+      );
+    },
+    [directoryOptions, selectedDirectories],
+  );
+
+  const clearDirectoryFilter = useCallback(() => {
+    setSelectedDirectories([]);
+    toastRef.current.show("目录筛选：全部目录", { durationMs: 1500 });
+  }, []);
+
+  const selectDays = useCallback((value: number | null) => {
+    setDays(value);
+    toastRef.current.show(value === null ? "时间范围：全部时间" : "时间范围：最近 " + value + " 天", { durationMs: 1800 });
+  }, []);
+
+  const toggleFavoritesOnly = useCallback(() => {
+    setFavoritesOnly((current) => {
+      const next = !current;
+      toastRef.current.show(next ? "仅看收藏：已开启" : "仅看收藏：已关闭", { durationMs: 1500 });
+      return next;
+    });
   }, []);
 
   const resetFilters = useCallback(() => {
@@ -516,7 +647,13 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
     setDays(DEFAULT_DAYS);
     setSelectedProjects([]);
     setSelectedDirectories([]);
+    toastRef.current.show("已重置全部筛选", { durationMs: 1500 });
   }, []);
+
+  const fireFavorites = useImmediatePress(toggleFavoritesOnly);
+  const fireReset = useImmediatePress(resetFilters);
+  const fireClearQuery = useImmediatePress(() => setQuery(""));
+  const fireOpenTemplates = useImmediatePress(() => openScreen({ screenId: "templates" }));
 
   const openEditor = useCallback((agentId: string, title: string, note: string) => {
     setEditing({ agentId, title, draft: note });
@@ -578,6 +715,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
 
   async function refreshNow() {
     try {
+      toast.show("正在刷新索引…", { durationMs: 1200 });
       await syncNow({ budgetMs: 1800 });
       await invalidateHubQueries(queryClient);
       toast.show("已刷新索引", { variant: "success" });
@@ -585,6 +723,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
       toast.error(error instanceof Error ? error.message : "刷新失败");
     }
   }
+  const fireRefresh = useImmediatePress(() => void refreshNow());
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
@@ -614,7 +753,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
             style={{ flex: 1, paddingVertical: layout.compact ? 8 : 10, color: theme.colors.foreground, fontSize: base }}
           />
           {query.length > 0 ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="清空搜索" onPress={() => setQuery("")} hitSlop={8}>
+            <Pressable accessibilityRole="button" accessibilityLabel="清空搜索" onPressIn={fireClearQuery} onPress={fireClearQuery} hitSlop={8}>
               <Icon name="X" size={16} color={theme.colors.foregroundMuted} />
             </Pressable>
           ) : null}
@@ -623,9 +762,12 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="仅看收藏"
-            onPress={() => setFavoritesOnly((value) => !value)}
+            onPressIn={fireFavorites}
+            onPress={fireFavorites}
             style={{
-              paddingHorizontal: 10,
+              minHeight: 30,
+              justifyContent: "center",
+              paddingHorizontal: 11,
               paddingVertical: 5,
               borderRadius: 999,
               borderWidth: 1,
@@ -634,6 +776,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
             }}
           >
             <Text
+              pointerEvents="none"
               style={{
                 color: favoritesOnly ? theme.colors.accentForeground : theme.colors.foregroundMuted,
                 fontSize: small,
@@ -647,10 +790,11 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="重置筛选"
-              onPress={resetFilters}
-              style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1 }}
+              onPressIn={fireReset}
+              onPress={fireReset}
+              style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 11, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1 }}
             >
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>重置筛选</Text>
+              <Text pointerEvents="none" style={{ color: theme.colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>重置筛选</Text>
             </Pressable>
           ) : null}
           <Text numberOfLines={1} style={{ flex: 1, minWidth: 120, color: theme.colors.foregroundMuted, fontSize: small }}>
@@ -659,41 +803,26 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="立即刷新索引"
-            onPress={() => void refreshNow()}
-            style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8, backgroundColor: theme.colors.surface2 }}
+            onPressIn={fireRefresh}
+            onPress={fireRefresh}
+            style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 30, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: theme.colors.surface2 }}
           >
             <Icon name="RefreshCw" size={12} color={theme.colors.foreground} />
-            <Text style={{ color: theme.colors.foreground, fontSize: small }}>刷新索引</Text>
+            <Text pointerEvents="none" style={{ color: theme.colors.foreground, fontSize: small }}>刷新索引</Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="打开快捷文案"
-            onPress={() => openScreen({ screenId: "templates" })}
-            style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8, backgroundColor: theme.colors.surface2 }}
+            onPressIn={fireOpenTemplates}
+            onPress={fireOpenTemplates}
+            style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 30, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: theme.colors.surface2 }}
           >
             <Icon name="FileText" size={12} color={theme.colors.foreground} />
-            <Text style={{ color: theme.colors.foreground, fontSize: small }}>快捷文案</Text>
+            <Text pointerEvents="none" style={{ color: theme.colors.foreground, fontSize: small }}>快捷文案</Text>
           </Pressable>
         </View>
         <View style={{ gap: 8 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Text style={{ width: 30, color: theme.colors.foregroundMuted, fontSize: small }}>时间</Text>
-              <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                {DAY_OPTIONS.map((option) => (
-                  <FilterChip
-                    key={option.label}
-                    label={option.label}
-                    active={days === option.value}
-                    theme={theme}
-                    accessibilityLabel={"时间筛选 " + option.label}
-                    onPress={() => {
-                      setDays(option.value);
-                      toast.show(option.value === null ? "时间范围：全部时间" : "时间范围：最近 " + option.value + " 天", { durationMs: 1600 });
-                    }}
-                  />
-                ))}
-              </View>
-            </View>
+            <TimeRangeSelector value={days} theme={theme} onSelect={selectDays} />
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Text style={{ width: 30, color: theme.colors.foregroundMuted, fontSize: small }}>项目</Text>
               <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -702,7 +831,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
                   active={selectedProjects.length === 0}
                   theme={theme}
                   accessibilityLabel="项目筛选 全部"
-                  onPress={() => setSelectedProjects([])}
+                  onPress={clearProjectFilter}
                 />
                 {projectOptions.map((project) => (
                   <FilterChip
@@ -725,7 +854,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
                     active={selectedDirectories.length === 0}
                     theme={theme}
                     accessibilityLabel="目录筛选 全部"
-                    onPress={() => setSelectedDirectories([])}
+                    onPress={clearDirectoryFilter}
                   />
                   {directoryOptions.map((directory) => (
                     <FilterChip
@@ -750,7 +879,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
           <View style={{ padding, gap: 10 }}>
             <InfoCard title="搜索失败" body={results.error instanceof Error ? results.error.message : String(results.error)} theme={theme} />
             <View style={{ flexDirection: "row" }}>
-              <ActionButton label="重试" icon="RefreshCw" onPress={() => void results.refetch()} theme={theme} />
+              <ActionButton label="重试" icon="RefreshCw" onPress={() => { toast.show("正在重新加载…", { durationMs: 1200 }); void results.refetch(); }} theme={theme} />
             </View>
           </View>
         ) : (
@@ -816,7 +945,7 @@ export function HubScreen({ theme, layout, navigation, openScreen }: PluginScree
             theme={theme}
           />
           <View style={{ flexDirection: "row" }}>
-            <ActionButton label="重试" icon="RefreshCw" onPress={() => void sessionsQuery.refetch()} theme={theme} />
+            <ActionButton label="重试" icon="RefreshCw" onPress={() => { toast.show("正在重新加载…", { durationMs: 1200 }); void sessionsQuery.refetch(); }} theme={theme} />
           </View>
         </View>
       ) : (

@@ -1,5 +1,5 @@
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { FlatList, Icon, Loading, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
+import { FlatList, Icon, Loading, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View, type TextStyle, type ViewStyle } from "react-native";
@@ -13,6 +13,7 @@ import {
   type FilesSearchFile,
   type FilesTreeEntry,
 } from "../shared/contracts";
+import { useImmediatePress } from "./press";
 
 type Theme = PluginScreenProps["theme"];
 
@@ -68,22 +69,69 @@ function Chip({
   accessibilityLabel: string;
 }) {
   const small = theme.fontSize?.sm ?? 12;
+  const fire = useImmediatePress(onPress);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ selected: active }}
-      onPress={onPress}
+      onPressIn={fire}
+      onPress={fire}
       style={{
-        paddingHorizontal: 10,
-        paddingVertical: 4,
+        minHeight: 28,
+        justifyContent: "center",
+        paddingHorizontal: 11,
+        paddingVertical: 5,
         borderRadius: 999,
         borderWidth: 1,
         borderColor: active ? theme.colors.accent : theme.colors.border,
         backgroundColor: active ? theme.colors.accent : "transparent",
       }}
     >
-      <Text style={{ color: active ? theme.colors.accentForeground : theme.colors.foregroundMuted, fontSize: small, fontWeight: active ? "600" : "500" }}>{label}</Text>
+      <Text pointerEvents="none" style={{ color: active ? theme.colors.accentForeground : theme.colors.foregroundMuted, fontSize: small, fontWeight: active ? "600" : "500" }}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function TreeProjectButton({
+  project,
+  active,
+  theme,
+  onSelect,
+}: {
+  project: FilesProject;
+  active: boolean;
+  theme: Theme;
+  onSelect: (key: string) => void;
+}) {
+  const small = theme.fontSize?.sm ?? 12;
+  const fire = useImmediatePress(() => onSelect(project.key));
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={"浏览项目 " + project.name}
+      accessibilityState={{ selected: active }}
+      onPressIn={fire}
+      onPress={fire}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 5,
+        minHeight: 32,
+        paddingHorizontal: 11,
+        paddingVertical: 6,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: active ? theme.colors.accent : theme.colors.border,
+        backgroundColor: active ? theme.colors.accent : theme.colors.surface1,
+      }}
+    >
+      <Icon name={active ? "FolderOpen" : "Folder"} size={14} color={active ? theme.colors.accentForeground : theme.colors.foregroundMuted} />
+      <Text pointerEvents="none" numberOfLines={1} style={{ color: active ? theme.colors.accentForeground : theme.colors.foreground, fontSize: small, fontWeight: active ? "600" : "500" }}>
+        {project.name}
+      </Text>
     </Pressable>
   );
 }
@@ -115,6 +163,12 @@ function TreeRowView({
 }) {
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
+  const fireToggle = useImmediatePress(() => {
+    if (row.kind === "dir") onToggle(row.path);
+  });
+  const fireOpen = useImmediatePress(() => {
+    if (row.kind === "file") onOpenFile({ path: row.path, name: row.name });
+  });
   const rowStyle: ViewStyle = { height: TREE_ROW_HEIGHT, flexDirection: "row", alignItems: "center" };
   if (row.kind === "loading") {
     return (
@@ -147,12 +201,13 @@ function TreeRowView({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={"目录 " + row.path}
-        onPress={() => onToggle(row.path)}
+        onPressIn={fireToggle}
+        onPress={fireToggle}
         style={[rowStyle, { gap: 4, paddingRight: 8, paddingLeft: 8 + row.depth * 16 }]}
       >
         <Icon name={row.open ? "ChevronDown" : "ChevronRight"} size={14} color={theme.colors.foregroundMuted} />
         <Icon name={row.open ? "FolderOpen" : "Folder"} size={15} color={theme.colors.accent} />
-        <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: base, flexShrink: 1 }}>
+        <Text pointerEvents="none" numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: base, flexShrink: 1 }}>
           {row.name}
         </Text>
       </Pressable>
@@ -162,11 +217,12 @@ function TreeRowView({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={"打开文件 " + row.path}
-      onPress={() => onOpenFile({ path: row.path, name: row.name })}
+      onPressIn={fireOpen}
+      onPress={fireOpen}
       style={[rowStyle, { gap: 5, paddingRight: 8, paddingLeft: 8 + row.depth * 16 + 18 }]}
     >
       <Icon name="FileText" size={14} color={theme.colors.foregroundMuted} />
-      <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: base, flexShrink: 1 }}>
+      <Text pointerEvents="none" numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: base, flexShrink: 1 }}>
         {row.name}
       </Text>
     </Pressable>
@@ -182,11 +238,12 @@ function SearchResultCard({
   theme: Theme;
   onOpen: () => void;
 }) {
+  const fireOpen = useImmediatePress(onOpen);
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
   return (
     <View style={{ backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 12, padding: 12, gap: 8 }}>
-      <Pressable accessibilityRole="button" accessibilityLabel={"打开文件 " + item.projectName + "/" + item.path} onPress={onOpen} style={{ gap: 6 }}>
+      <Pressable accessibilityRole="button" accessibilityLabel={"打开文件 " + item.projectName + "/" + item.path} onPressIn={fireOpen} onPress={fireOpen} style={{ gap: 6 }}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
           <Text style={{ color: theme.colors.foreground, fontSize: base, fontWeight: "600" }} numberOfLines={1}>
             {item.name}
@@ -205,7 +262,8 @@ function SearchResultCard({
           key={item.projectKey + ":" + item.path + ":" + match.line}
           accessibilityRole="button"
           accessibilityLabel={"打开匹配行 " + item.name + " 第 " + match.line + " 行"}
-          onPress={onOpen}
+          onPressIn={fireOpen}
+          onPress={fireOpen}
           style={{ flexDirection: "row", gap: 8, padding: 8, borderRadius: 8, backgroundColor: theme.colors.surface2 }}
         >
           <Text style={{ width: 42, color: theme.colors.foregroundMuted, fontSize: small, fontFamily: "monospace", paddingTop: 1 }}>{match.line}</Text>
@@ -244,11 +302,16 @@ function FileViewer({
     queryKey: ["session-hub", "files", "read", file.projectKey, file.path],
     queryFn: () => read({ projectKey: file.projectKey, path: file.path }),
     staleTime: 5000,
+    gcTime: 15000,
   });
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
   const codeSize = theme.fontSize?.code ?? 13;
   const data = query.data;
+  const fireBack = useImmediatePress(() => {
+    if (onBackToResults) onBackToResults();
+  });
+  const fireClose = useImmediatePress(onClose);
   const actionStyle = { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: theme.colors.surface2 } as const;
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
@@ -259,12 +322,12 @@ function FileViewer({
         </Text>
         {data ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>{formatBytes(data.size)}</Text> : null}
         {onBackToResults ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="返回搜索结果" onPress={onBackToResults} style={actionStyle}>
-            <Text style={{ color: theme.colors.foreground, fontSize: small }}>返回搜索结果</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="返回搜索结果" onPressIn={fireBack} onPress={fireBack} style={actionStyle}>
+            <Text pointerEvents="none" style={{ color: theme.colors.foreground, fontSize: small }}>返回搜索结果</Text>
           </Pressable>
         ) : null}
-        <Pressable accessibilityRole="button" accessibilityLabel="关闭文件预览" onPress={onClose} style={actionStyle}>
-          <Text style={{ color: theme.colors.foreground, fontSize: small }}>关闭</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="关闭文件预览" onPressIn={fireClose} onPress={fireClose} style={actionStyle}>
+          <Text pointerEvents="none" style={{ color: theme.colors.foreground, fontSize: small }}>关闭</Text>
         </Pressable>
       </View>
       <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: small, paddingHorizontal: 12, paddingTop: 6 }}>
@@ -299,10 +362,14 @@ export function FileBrowserScreen({ theme, layout }: PluginScreenProps) {
   const searchRpc = useRpc(filesSearchRpc);
   const extensionsRpc = useRpc(filesExtensionsRpc);
   const treeRpc = useRpc(filesTreeRpc);
+  const toast = useToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
   const treeRpcRef = useRef(treeRpc);
   treeRpcRef.current = treeRpc;
 
   const [treeProjectKey, setTreeProjectKey] = useState("");
+  const [showHidden, setShowHidden] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [dirs, setDirs] = useState<Record<string, DirListing>>({});
   const requestSeqRef = useRef(0);
@@ -313,7 +380,7 @@ export function FileBrowserScreen({ theme, layout }: PluginScreenProps) {
   const [selectedSearchProjects, setSelectedSearchProjects] = useState<string[]>([]);
   const [selectedExtensions, setSelectedExtensions] = useState<string[]>([]);
 
-  const projectsQuery = useQuery({ queryKey: ["session-hub", "files", "projects"], queryFn: () => projectsRpc({}), staleTime: 30000 });
+  const projectsQuery = useQuery({ queryKey: ["session-hub", "files", "projects"], queryFn: () => projectsRpc({}), staleTime: 30000, gcTime: 60000 });
   const projects: FilesProject[] = projectsQuery.data?.projects ?? [];
   const searching = debouncedQuery.length > 0;
 
@@ -325,10 +392,10 @@ export function FileBrowserScreen({ theme, layout }: PluginScreenProps) {
     });
   }, [projects]);
 
-  const loadDir = useCallback(async (projectKey: string, path: string, seq: number) => {
+  const loadDir = useCallback(async (projectKey: string, path: string, seq: number, includeHidden: boolean) => {
     setDirs((previous) => ({ ...previous, [path]: { status: "loading", entries: [], truncated: false } }));
     try {
-      const result = await treeRpcRef.current({ projectKey, path });
+      const result = await treeRpcRef.current({ projectKey, path, showHidden: includeHidden });
       if (requestSeqRef.current !== seq) return;
       setDirs((previous) => ({ ...previous, [path]: { status: "ready", entries: result.entries, truncated: result.truncated } }));
     } catch (error) {
@@ -340,33 +407,62 @@ export function FileBrowserScreen({ theme, layout }: PluginScreenProps) {
     }
   }, []);
 
-  // Switching project resets the tree, closes any open preview and reloads the new project root.
+  // Switching project or the hidden-items toggle resets the tree, closes any preview and reloads the root.
   useEffect(() => {
     if (!treeProjectKey) return;
     const seq = ++requestSeqRef.current;
     setExpanded({});
     setDirs({});
     setFile(null);
-    void loadDir(treeProjectKey, "", seq);
-  }, [treeProjectKey, loadDir]);
+    void loadDir(treeProjectKey, "", seq, showHidden);
+  }, [treeProjectKey, showHidden, loadDir]);
 
   // Lazily load any expanded directory that has no listing yet.
   useEffect(() => {
     if (!treeProjectKey) return;
     const seq = requestSeqRef.current;
     for (const path of Object.keys(expanded)) {
-      if (expanded[path] && !dirs[path]) void loadDir(treeProjectKey, path, seq);
+      if (expanded[path] && !dirs[path]) void loadDir(treeProjectKey, path, seq, showHidden);
     }
-  }, [expanded, dirs, treeProjectKey, loadDir]);
+  }, [expanded, dirs, treeProjectKey, loadDir, showHidden]);
 
   const toggleTreeDir = useCallback((path: string) => {
     setExpanded((current) => {
       const next = { ...current };
-      if (next[path]) delete next[path];
-      else next[path] = true;
+      if (next[path]) {
+        delete next[path];
+        const prefix = path + "/";
+        for (const key of Object.keys(next)) {
+          if (key.startsWith(prefix)) delete next[key];
+        }
+      } else {
+        next[path] = true;
+      }
       return next;
     });
+    // Collapsing a directory releases its listing (and nested listings) from memory.
+    setDirs((current) => {
+      if (!current[path]) return current;
+      const prefix = path + "/";
+      let changed = false;
+      const next: Record<string, DirListing> = {};
+      for (const [key, value] of Object.entries(current)) {
+        if (key === path || key.startsWith(prefix)) {
+          changed = true;
+          continue;
+        }
+        next[key] = value;
+      }
+      return changed ? next : current;
+    });
   }, []);
+
+  const toggleShowHidden = useCallback(() => {
+    const next = !showHidden;
+    setShowHidden(next);
+    toastRef.current.show(next ? "已显示隐藏文件与目录" : "已隐藏以 . 开头的文件和目录", { durationMs: 1600 });
+  }, [showHidden]);
+  const fireToggleHidden = useImmediatePress(toggleShowHidden);
 
   const treeProject = projects.find((project) => project.key === treeProjectKey) ?? null;
 
@@ -429,11 +525,13 @@ export function FileBrowserScreen({ theme, layout }: PluginScreenProps) {
     enabled: searching,
     placeholderData: keepPreviousData,
     staleTime: 3000,
+    gcTime: 30000,
   });
   const extensionsQuery = useQuery({
     queryKey: ["session-hub", "files", "extensions", selectedProjectFilterKey],
     queryFn: () => extensionsRpc(selectedSearchProjects.length > 0 ? { projectKeys: selectedSearchProjects } : {}),
     staleTime: 30000,
+    gcTime: 60000,
     enabled: projects.length > 0 && searching,
   });
   const extensionOptions = extensionsQuery.data?.extensions ?? [];
@@ -450,14 +548,55 @@ export function FileBrowserScreen({ theme, layout }: PluginScreenProps) {
     [openFile, treeProjectKey],
   );
 
-  const toggleSearchProject = useCallback((key: string) => {
-    setSelectedSearchProjects((current) => (current.includes(key) ? current.filter((item) => item !== key) : [...current, key]));
+  const selectTreeProject = useCallback(
+    (key: string) => {
+      const project = projects.find((item) => item.key === key);
+      setTreeProjectKey(key);
+      if (project) toastRef.current.show("已切换项目：" + project.name, { durationMs: 1500 });
+    },
+    [projects],
+  );
+
+  const toggleSearchProject = useCallback(
+    (key: string) => {
+      const exists = selectedSearchProjects.includes(key);
+      const next = exists ? selectedSearchProjects.filter((item) => item !== key) : [...selectedSearchProjects, key];
+      setSelectedSearchProjects(next);
+      setSelectedExtensions([]);
+      const name = projects.find((project) => project.key === key)?.name ?? key;
+      toastRef.current.show(
+        next.length === 0 ? "搜索项目：全部项目" : (exists ? "已取消项目筛选：" : "已筛选项目：") + name,
+        { durationMs: 1500 },
+      );
+    },
+    [projects, selectedSearchProjects],
+  );
+
+  const clearSearchProjects = useCallback(() => {
+    setSelectedSearchProjects([]);
     setSelectedExtensions([]);
+    toastRef.current.show("搜索项目：全部项目", { durationMs: 1500 });
   }, []);
 
-  const toggleExtension = useCallback((ext: string) => {
-    setSelectedExtensions((current) => (current.includes(ext) ? current.filter((item) => item !== ext) : [...current, ext]));
+  const toggleExtension = useCallback(
+    (ext: string) => {
+      const exists = selectedExtensions.includes(ext);
+      const next = exists ? selectedExtensions.filter((item) => item !== ext) : [...selectedExtensions, ext];
+      setSelectedExtensions(next);
+      toastRef.current.show(
+        next.length === 0 ? "后缀筛选：全部后缀" : (exists ? "已取消后缀：" : "已筛选后缀：") + "." + ext,
+        { durationMs: 1500 },
+      );
+    },
+    [selectedExtensions],
+  );
+
+  const clearExtensions = useCallback(() => {
+    setSelectedExtensions([]);
+    toastRef.current.show("后缀筛选：全部后缀", { durationMs: 1500 });
   }, []);
+
+  const fireClearQuery = useImmediatePress(() => setQuery(""));
 
   const padding = layout.compact ? 12 : 16;
   const base = theme.fontSize?.base ?? 14;
@@ -487,7 +626,7 @@ export function FileBrowserScreen({ theme, layout }: PluginScreenProps) {
             style={{ flex: 1, paddingVertical: layout.compact ? 8 : 10, color: theme.colors.foreground, fontSize: base }}
           />
           {query.length > 0 ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="清空文件搜索" onPress={() => setQuery("")} hitSlop={8}>
+            <Pressable accessibilityRole="button" accessibilityLabel="清空文件搜索" onPressIn={fireClearQuery} onPress={fireClearQuery} hitSlop={8}>
               <Icon name="X" size={16} color={theme.colors.foregroundMuted} />
             </Pressable>
           ) : null}
@@ -497,7 +636,7 @@ export function FileBrowserScreen({ theme, layout }: PluginScreenProps) {
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Text style={{ width: 30, color: theme.colors.foregroundMuted, fontSize: small }}>项目</Text>
               <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                <Chip label="全部" active={selectedSearchProjects.length === 0} theme={theme} accessibilityLabel="文件项目筛选 全部" onPress={() => { setSelectedSearchProjects([]); setSelectedExtensions([]); }} />
+                <Chip label="全部" active={selectedSearchProjects.length === 0} theme={theme} accessibilityLabel="文件项目筛选 全部" onPress={clearSearchProjects} />
                 {projects.map((project) => (
                   <Chip
                     key={project.key}
@@ -513,7 +652,7 @@ export function FileBrowserScreen({ theme, layout }: PluginScreenProps) {
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Text style={{ width: 30, color: theme.colors.foregroundMuted, fontSize: small }}>后缀</Text>
               <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                <Chip label="全部" active={selectedExtensions.length === 0} theme={theme} accessibilityLabel="后缀筛选 全部" onPress={() => setSelectedExtensions([])} />
+                <Chip label="全部" active={selectedExtensions.length === 0} theme={theme} accessibilityLabel="后缀筛选 全部" onPress={clearExtensions} />
                 {extensionOptions.slice(0, 40).map((option) => (
                   <Chip
                     key={option.ext}
@@ -542,37 +681,43 @@ export function FileBrowserScreen({ theme, layout }: PluginScreenProps) {
           }}
         >
           <View style={{ paddingHorizontal: 10, paddingVertical: 8, gap: 6, borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>项目（点击切换目录树）</Text>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <Text style={{ flex: 1, color: theme.colors.foregroundMuted, fontSize: small }}>项目（点击切换目录树）</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="开关显示隐藏文件"
+                accessibilityState={{ selected: showHidden }}
+                onPressIn={fireToggleHidden}
+                onPress={fireToggleHidden}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  minHeight: 28,
+                  paddingHorizontal: 9,
+                  paddingVertical: 4,
+                  borderRadius: 999,
+                  borderWidth: 1,
+                  borderColor: showHidden ? theme.colors.accent : theme.colors.border,
+                  backgroundColor: showHidden ? theme.colors.accent : theme.colors.surface1,
+                }}
+              >
+                <Icon name={showHidden ? "Eye" : "EyeOff"} size={13} color={showHidden ? theme.colors.accentForeground : theme.colors.foregroundMuted} />
+                <Text pointerEvents="none" style={{ color: showHidden ? theme.colors.accentForeground : theme.colors.foregroundMuted, fontSize: small, fontWeight: showHidden ? "600" : "500" }}>
+                  显示隐藏项
+                </Text>
+              </Pressable>
+            </View>
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-              {projects.map((project) => {
-                const active = project.key === treeProjectKey;
-                return (
-                  <Pressable
-                    key={project.key}
-                    accessibilityRole="button"
-                    accessibilityLabel={"浏览项目 " + project.name}
-                    accessibilityState={{ selected: active }}
-                    onPress={() => setTreeProjectKey(project.key)}
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 5,
-                      minHeight: 30,
-                      paddingHorizontal: 10,
-                      paddingVertical: 5,
-                      borderRadius: 8,
-                      borderWidth: 1,
-                      borderColor: active ? theme.colors.accent : theme.colors.border,
-                      backgroundColor: active ? theme.colors.accent : theme.colors.surface1,
-                    }}
-                  >
-                    <Icon name={active ? "FolderOpen" : "Folder"} size={14} color={active ? theme.colors.accentForeground : theme.colors.foregroundMuted} />
-                    <Text numberOfLines={1} style={{ color: active ? theme.colors.accentForeground : theme.colors.foreground, fontSize: small, fontWeight: active ? "600" : "500" }}>
-                      {project.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+              {projects.map((project) => (
+                <TreeProjectButton
+                  key={project.key}
+                  project={project}
+                  active={project.key === treeProjectKey}
+                  theme={theme}
+                  onSelect={selectTreeProject}
+                />
+              ))}
               {projects.length === 0 && !projectsQuery.isPending ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>暂无已注册项目</Text> : null}
             </View>
           </View>

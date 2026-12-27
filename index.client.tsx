@@ -5,39 +5,43 @@ import { FileBrowserScreen } from "./client/file-browser-screen";
 import { ForkPill } from "./client/fork-pill";
 import { useHubSync } from "./client/favorites";
 import { HubScreen } from "./client/hub-screen";
+import { useImmediatePress } from "./client/press";
 import { TemplatePill } from "./client/template-pill";
 import { TemplatesScreen } from "./client/templates-screen";
 
 function HubSidebarItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
   useHubSync();
+  const fire = useImmediatePress(() => openScreen({ screenId: "hub" }));
   return (
     <SidebarRow
       icon="Bookmark"
       label="会话搜索"
       active={currentScreen?.screenId === "hub"}
-      onPress={() => openScreen({ screenId: "hub" })}
+      onPress={fire}
     />
   );
 }
 
 function FilesSidebarItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
+  const fire = useImmediatePress(() => openScreen({ screenId: "files" }));
   return (
     <SidebarRow
       icon="FolderTree"
       label="文件浏览器"
       active={currentScreen?.screenId === "files"}
-      onPress={() => openScreen({ screenId: "files" })}
+      onPress={fire}
     />
   );
 }
 
 function TemplatesSidebarItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
+  const fire = useImmediatePress(() => openScreen({ screenId: "templates" }));
   return (
     <SidebarRow
       icon="FileText"
       label="快捷文案"
       active={currentScreen?.screenId === "templates"}
-      onPress={() => openScreen({ screenId: "templates" })}
+      onPress={fire}
     />
   );
 }

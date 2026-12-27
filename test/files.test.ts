@@ -170,6 +170,21 @@ async function main(): Promise<void> {
       { key: "pk-b", name: "projectB", root: projectB, kind: null },
     ];
     await scenario(projects, dir);
+
+    // Hidden entries are omitted by default and included (except .git) when showHidden is on.
+    const hiddenDir = path.join(dir, "hidden-check");
+    fs.mkdirSync(path.join(hiddenDir, ".hidden-dir"), { recursive: true });
+    fs.writeFileSync(path.join(hiddenDir, ".env"), "SECRET=1\n");
+    fs.writeFileSync(path.join(hiddenDir, ".hidden-dir", "inside.txt"), "x\n");
+    fs.mkdirSync(path.join(hiddenDir, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(hiddenDir, ".git", "config"), "x\n");
+    fs.writeFileSync(path.join(hiddenDir, "visible.txt"), "ok\n");
+    const hiddenProject: ProjectRoot = { key: "pk-hidden", name: "hidden-check", root: hiddenDir, kind: null };
+    const defaultListing = await listProjectDirectory(hiddenProject, "");
+    assert.deepEqual(defaultListing.entries.map((e) => e.name), ["visible.txt"]);
+    const shownListing = await listProjectDirectory(hiddenProject, "", true);
+    assert.deepEqual(shownListing.entries.map((e) => e.name).sort(), [".env", ".hidden-dir", "visible.txt"]);
+    assert.equal(shownListing.entries.some((e) => e.name === ".git"), false);
     console.log("files tests passed");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

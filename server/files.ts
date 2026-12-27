@@ -75,8 +75,10 @@ const SEARCH_MAX_RESULTS = 80;
 const SEARCH_TIME_BUDGET_MS = 4000;
 const SEARCH_MAX_MATCHES_PER_FILE = 3;
 const SEARCH_LINE_MAX_CHARS = 240;
-const SEARCH_CONCURRENCY = 8;
+const SEARCH_MAX_DIRS = 8000;
+const SEARCH_CONCURRENCY = 4;
 const EXTENSIONS_SCAN_MAX_FILES = 2500;
+const EXTENSIONS_MAX_DIRS = 4000;
 
 export function extensionOf(fileName: string): string {
   const index = fileName.lastIndexOf(".");
@@ -114,26 +116,35 @@ async function resolveRealTarget(project: ProjectRoot, relPath: string): Promise
 export async function listProjectDirectory(
   project: ProjectRoot,
   relPath = "",
+  showHidden = false,
 ): Promise<{ projectKey: string; path: string; entries: TreeEntry[]; truncated: boolean }> {
   const { rel, real } = await resolveRealTarget(project, relPath);
   const stat = await fsp.stat(real);
   if (!stat.isDirectory()) throw new Error("不是目录");
-  const dirents = await fsp.readdir(real, { withFileTypes: true }).catch(() => []);
   const entries: TreeEntry[] = [];
   let truncated = false;
-  for (const dirent of dirents) {
-    if (dirent.isSymbolicLink()) continue;
-    if (IGNORED_TREE_NAMES.has(dirent.name)) continue;
-    if (entries.length >= MAX_TREE_ENTRIES) {
-      truncated = true;
-      break;
+  let dir: Awaited<ReturnType<typeof fsp.opendir>> | null = null;
+  try {
+    dir = await fsp.opendir(real);
+    for await (const dirent of dir) {
+      if (dirent.isSymbolicLink()) continue;
+      if (IGNORED_TREE_NAMES.has(dirent.name)) continue;
+      if (!showHidden && dirent.name.startsWith(".")) continue;
+      if (entries.length >= MAX_TREE_ENTRIES) {
+        truncated = true;
+        break;
+      }
+      const childRel = rel ? rel + "/" + dirent.name : dirent.name;
+      if (dirent.isDirectory()) {
+        entries.push({ name: dirent.name, path: childRel, type: "dir", ext: null });
+      } else if (dirent.isFile()) {
+        entries.push({ name: dirent.name, path: childRel, type: "file", ext: extensionOf(dirent.name) || null });
+      }
     }
-    const childRel = rel ? rel + "/" + dirent.name : dirent.name;
-    if (dirent.isDirectory()) {
-      entries.push({ name: dirent.name, path: childRel, type: "dir", ext: null });
-    } else if (dirent.isFile()) {
-      entries.push({ name: dirent.name, path: childRel, type: "file", ext: extensionOf(dirent.name) || null });
-    }
+  } catch {
+    // Unreadable directories yield an empty listing instead of failing the whole tree.
+  } finally {
+    if (dir) await dir.close().catch(() => undefined);
   }
   entries.sort((a, b) => {
     if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
@@ -236,10 +247,12 @@ export async function searchProjectFiles(
   const queue: WorkItem[] = projects.map((project) => ({ kind: "dir", project, rel: "", abs: project.root }));
   const files: FilesSearchHit[] = [];
   let scanned = 0;
+  let dirsSeen = 0;
   let stopped = false;
   let truncated = false;
 
   const pushChildren = async (item: Extract<WorkItem, { kind: "dir" }>) => {
+    dirsSeen++;
     const dirents = await fsp.readdir(item.abs, { withFileTypes: true }).catch(() => []);
     for (const dirent of dirents) {
       if (dirent.isSymbolicLink()) continue;
@@ -247,6 +260,12 @@ export async function searchProjectFiles(
       const abs = path.join(item.abs, dirent.name);
       if (dirent.isDirectory()) {
         if (IGNORED_SEARCH_DIRS.has(dirent.name)) continue;
+        if (dirsSeen >= SEARCH_MAX_DIRS) {
+          truncated = true;
+          stopped = true;
+          continue;
+        }
+        dirsSeen++;
         queue.push({ kind: "dir", project: item.project, rel, abs });
       } else if (dirent.isFile()) {
         const ext = extensionOf(dirent.name);
@@ -268,16 +287,23 @@ export async function searchProjectFiles(
     const buffer = await fsp.readFile(item.abs).catch(() => null);
     if (!buffer) return;
     if (buffer.subarray(0, Math.min(8000, buffer.length)).includes(0)) return;
-    const lines = buffer.toString("utf8").split(/\r?\n/);
+    const text = buffer.toString("utf8");
     let count = 0;
     const matches: FilesSearchMatch[] = [];
-    for (let index = 0; index < lines.length; index++) {
-      const line = lines[index]!;
+    let lineNumber = 0;
+    let cursor = 0;
+    while (cursor <= text.length && count < 999) {
+      let end = text.indexOf("\n", cursor);
+      if (end === -1) end = text.length;
+      const lineEnd = end > cursor && text.charCodeAt(end - 1) === 13 ? end - 1 : end;
+      const line = text.slice(cursor, lineEnd);
+      lineNumber++;
       if (line.toLowerCase().includes(needle)) {
         count++;
-        if (matches.length < SEARCH_MAX_MATCHES_PER_FILE) matches.push(buildLineMatch(line, needle, index + 1));
-        if (count >= 999) break;
+        if (matches.length < SEARCH_MAX_MATCHES_PER_FILE) matches.push(buildLineMatch(line, needle, lineNumber));
       }
+      if (end === text.length) break;
+      cursor = end + 1;
     }
     if (count === 0) return;
     files.push({
@@ -328,9 +354,11 @@ export async function searchProjectFiles(
 
 export async function collectProjectExtensions(projects: ProjectRoot[]): Promise<FilesExtensionsResult> {
   const counts = new Map<string, number>();
-  const queue: Array<{ kind: "dir" | "file"; abs: string; ext?: string }> = projects.map((project) => ({ kind: "dir", abs: project.root }));
+  const queue: Array<{ abs: string }> = projects.map((project) => ({ abs: project.root }));
   let scanned = 0;
+  let dirsSeen = projects.length;
   let stopped = false;
+  let truncated = false;
   await new Promise<void>((resolve) => {
     let active = 0;
     const finish = () => {
@@ -341,23 +369,28 @@ export async function collectProjectExtensions(projects: ProjectRoot[]): Promise
         const item = queue.shift()!;
         active++;
         const run = (async () => {
-          if (item.kind === "dir") {
-            const dirents = await fsp.readdir(item.abs, { withFileTypes: true }).catch(() => []);
-            for (const dirent of dirents) {
-              if (dirent.isSymbolicLink()) continue;
-              const abs = path.join(item.abs, dirent.name);
-              if (dirent.isDirectory()) {
-                if (IGNORED_SEARCH_DIRS.has(dirent.name)) continue;
-                queue.push({ kind: "dir", abs });
-              } else if (dirent.isFile()) {
-                if (scanned >= EXTENSIONS_SCAN_MAX_FILES) {
-                  stopped = true;
-                  return;
-                }
-                scanned++;
-                const ext = extensionOf(dirent.name);
-                if (ext) counts.set(ext, (counts.get(ext) ?? 0) + 1);
+          const dirents = await fsp.readdir(item.abs, { withFileTypes: true }).catch(() => []);
+          for (const dirent of dirents) {
+            if (dirent.isSymbolicLink()) continue;
+            const abs = path.join(item.abs, dirent.name);
+            if (dirent.isDirectory()) {
+              if (IGNORED_SEARCH_DIRS.has(dirent.name)) continue;
+              if (dirsSeen >= EXTENSIONS_MAX_DIRS) {
+                truncated = true;
+                stopped = true;
+                return;
               }
+              dirsSeen++;
+              queue.push({ abs });
+            } else if (dirent.isFile()) {
+              if (scanned >= EXTENSIONS_SCAN_MAX_FILES) {
+                truncated = true;
+                stopped = true;
+                return;
+              }
+              scanned++;
+              const ext = extensionOf(dirent.name);
+              if (ext) counts.set(ext, (counts.get(ext) ?? 0) + 1);
             }
           }
         })();
@@ -375,7 +408,7 @@ export async function collectProjectExtensions(projects: ProjectRoot[]): Promise
     .map(([ext, count]) => ({ ext, count }))
     .sort((a, b) => b.count - a.count || a.ext.localeCompare(b.ext))
     .slice(0, 80);
-  return { extensions, truncated: stopped && scanned >= EXTENSIONS_SCAN_MAX_FILES };
+  return { extensions, truncated };
 }
 
 export class FilesService {
@@ -433,7 +466,18 @@ export class FilesService {
     const hit = this.extensionCache.get(cacheKey);
     if (hit && Date.now() - hit.at < 30000) return hit.value;
     const value = await collectProjectExtensions(projects);
-    this.extensionCache.set(cacheKey, { at: Date.now(), value });
+    const now = Date.now();
+    if (this.extensionCache.size >= 16) {
+      for (const [key, entry] of this.extensionCache) {
+        if (now - entry.at >= 30000) this.extensionCache.delete(key);
+      }
+      while (this.extensionCache.size >= 16) {
+        const oldest = this.extensionCache.keys().next().value;
+        if (oldest === undefined) break;
+        this.extensionCache.delete(oldest);
+      }
+    }
+    this.extensionCache.set(cacheKey, { at: now, value });
     return value;
   }
 }

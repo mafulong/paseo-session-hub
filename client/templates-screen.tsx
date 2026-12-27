@@ -3,6 +3,7 @@ import { FlatList, Icon, Loading, Modal, TextInput, useToast } from "@getpaseo/p
 import { useCallback, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { HubTemplate } from "../shared/contracts";
+import { useImmediatePress } from "./press";
 import { useTemplateActions, useTemplatesQuery } from "./templates";
 
 type Theme = PluginScreenProps["theme"];
@@ -27,17 +28,20 @@ function SmallButton({
   disabled?: boolean;
 }) {
   const foreground = primary ? theme.colors.accentForeground : danger ? theme.colors.statusDanger : theme.colors.foreground;
+  const fire = useImmediatePress(onPress);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
       disabled={disabled}
-      onPress={onPress}
+      onPressIn={fire}
+      onPress={fire}
       style={{
         flexDirection: "row",
         alignItems: "center",
         gap: 5,
-        paddingHorizontal: 10,
+        minHeight: 32,
+        paddingHorizontal: 11,
         paddingVertical: 6,
         borderRadius: 8,
         backgroundColor: primary ? theme.colors.accent : theme.colors.surface2,
@@ -45,7 +49,7 @@ function SmallButton({
       }}
     >
       {icon ? <Icon name={icon} size={13} color={foreground} /> : null}
-      <Text style={{ color: foreground, fontSize: theme.fontSize?.sm ?? 12, fontWeight: primary ? "600" : "500" }}>{label}</Text>
+      <Text pointerEvents="none" style={{ color: foreground, fontSize: theme.fontSize?.sm ?? 12, fontWeight: primary ? "600" : "500" }}>{label}</Text>
     </Pressable>
   );
 }
@@ -98,7 +102,7 @@ export function TemplatesScreen({ theme, layout }: PluginScreenProps) {
     }
   }
 
-  const canSave = !!editing && editing.title.trim().length > 0 && editing.text.trim().length > 0 && !busy;
+  const canSave = !!editing && !busy;
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
@@ -118,7 +122,7 @@ export function TemplatesScreen({ theme, layout }: PluginScreenProps) {
             {templatesQuery.error instanceof Error ? templatesQuery.error.message : String(templatesQuery.error)}
           </Text>
           <View style={{ flexDirection: "row" }}>
-            <SmallButton label="重试" icon="RefreshCw" theme={theme} onPress={() => void templatesQuery.refetch()} />
+            <SmallButton label="重试" icon="RefreshCw" theme={theme} onPress={() => { toast.show("正在重新加载…", { durationMs: 1200 }); void templatesQuery.refetch(); }} />
           </View>
         </View>
       ) : (

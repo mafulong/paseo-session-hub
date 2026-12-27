@@ -116,16 +116,17 @@ paseo plugin install /绝对路径/paseo-session-hub
 
 - **项目来源**：Paseo 已注册的项目（通过 Paseo SDK 的 `projects.list` 读取 `projectId`、名称、根路径 `projectRootPath`、类型；不存在的目录会被过滤）。项目按名称排序；默认优先选择第一个 git 项目作为目录树项目。
 - **目录树**：
-  - 左侧「浏览器项目」chips 单击切换项目（一次浏览一个项目的目录树）；顶部「项目」chips 用于内容搜索的项目过滤（可多选）。
-  - 目录行点击展开/折叠，子目录按层级缩进懒加载（只有展开的目录才会请求子项），类似 VS Code 的多层目录体验；文件行点击在右侧预览。
-  - 跳过符号链接、`.git`、`.DS_Store`；目录列表最多 800 项；排序为目录在前、文件在后，名称不区分大小写。
+  - 左侧「项目」按钮点击切换目录树（一次浏览一个项目的目录树），并有「显示隐藏项」开关：默认隐藏以 `.` 开头的文件和目录，打开后显示（`.git`、`.DS_Store` 始终跳过）；顶部「项目」chips 用于内容搜索的多选项目过滤。
+  - 目录行点击展开/折叠，子目录按层级缩进懒加载（只有展开的目录才会请求子项），使用虚拟化列表渲染，类似 VS Code 的多层目录体验；文件行点击在右侧预览。
+  - 跳过符号链接、`.git`、`.DS_Store`；目录列表最多 800 项（超出时在树中提示）；排序为目录在前、文件在后，名称不区分大小写；折叠目录会释放已缓存的子项。
 - **打开文件**：右侧预览显示文件名、大小、`项目 / 相对路径` 与内容（等宽字体）。最多读取 64 KB，超出时提示「文件较大，仅显示前 64 KB」；二进制文件（前 8000 字节含 NUL）提示无法预览；可点「关闭」。
-- **内容搜索**：顶部输入关键词（约 240ms 防抖）后显示搜索结果（不区分大小写的**字面子串**匹配，空格也按字面匹配）。
+- **内容搜索**：顶部输入关键词（约 300ms 防抖）后显示搜索结果（不区分大小写的**字面子串**匹配，空格也按字面匹配）。
   - 过滤：**项目过滤**（多选，默认「全部项目」）、**后缀过滤**（多选，默认「全部后缀」；后缀列表由所选项目中扫描到的扩展名按文件数降序给出，最多显示前 40 个）。
   - 结果：每个文件显示项目名、相对路径、大小、匹配行数与最多 3 条匹配行（显示行号与高亮片段，长行截取 240 字符窗口）；点击任意匹配行或文件卡片打开该文件，并提供「返回搜索结果」。
   - 安全与跳过规则：跳过目录 `.git`、`node_modules`、`.next`、`.nuxt`、`dist`、`build`、`out`、`target`、`vendor`、`.venv`、`venv`、`__pycache__`、`.cache`、`coverage`、`.turbo`、`.parcel-cache`、`.pytest_cache`、`.mypy_cache`、`.tox`、`.eggs`、`Library`、`.Trash`、`.Spotlight-V100`、`.fseventsd`；跳过二进制文件（含 NUL 字节）与大于 1 MB 的文件；不跟随符号链接；所有路径都限制在项目根目录内（realpath 校验，拒绝 `..` 与越界符号链接）。
-  - 限制：单次搜索最多返回 80 个文件、扫描 5000 个文件、时间预算 4 秒；达到任一上限时结果头部会标注「结果已截断」。
+  - 限制：单次搜索最多返回 80 个文件、扫描 5000 个文件与 8000 个目录、4 路并发、时间预算 4 秒；达到任一上限时结果头部会标注「结果已截断」。
 - 文件浏览器所有操作都是**只读**的，不会修改或删除文件。
+- 所有按钮/胶囊/筛选控件在按下时立即触发并给出反馈（选中态变化、toast 或界面跳转），并做了重复触发保护。
 
 ## 数据与存储
 
@@ -167,7 +168,7 @@ paseo plugin install /绝对路径/paseo-session-hub
 
 - 会话索引常驻内存，消息预计算小写文本；时间/项目/目录过滤在关键词匹配前剪枝；每会话只生成前 3 条片段。基准：20,000 条消息 / 约 217 万字符单次搜索约 3–5 ms。
 - 存储压测（1 个 20,000 条大会话 + 5 个 200 条小会话，共 21,005 条消息）：首次全量同步 127 ms、首次写 6 个分片 37 ms（压缩后约 307 KB）、追加 5 条消息增量同步 8 ms + 仅重写大会话分片 33 ms、重载 53 ms、搜索 6 ms。
-- 文件内容搜索使用 8 路并发异步读取并有文件数/时间/结果数上限；实测 tools 项目（15 个匹配文件）约 6–7 ms，全项目扫描在上限处约 150 ms 截断返回。
+- 文件内容搜索使用 4 路并发异步读取并有文件数/目录数/时间/结果数上限；实测 tools 项目（15 个匹配文件）约 6–7 ms，全项目扫描在上限处约 150 ms 截断返回。
 
 ## 插件接口（RPC）
 
@@ -183,7 +184,7 @@ paseo plugin install /绝对路径/paseo-session-hub
 | `hub.templates.list` / `.save` / `.remove` | `{}` / `{ id?, title, text }` / `{ id }` | 文案列表 / `{ template }` / `{ removed }` |
 | `hub.fork` | `{ agentId }` | `{ agentId, title, workspaceId }`（工作区不可用时回退新建工作区，`workspaceId` 为 null） |
 | `files.projects` | `{}` | `{ projects: [{ key, name, root, kind }] }`（仅保留存在目录） |
-| `files.tree` | `{ projectKey, path? }` | `{ projectKey, path, entries: [{ name, path, type, ext }] }` |
+| `files.tree` | `{ projectKey, path?, showHidden? }` | `{ projectKey, path, entries: [{ name, path, type, ext }], truncated }` |
 | `files.read` | `{ projectKey, path }` | `{ projectKey, path, name, ext, size, truncated, binary, content }` |
 | `files.search` | `{ query, projectKeys?, extensions?, limit? }` | `{ query, totalFiles, truncated, tookMs, files: [{ projectKey, projectName, path, name, ext, size, matchCount, matches }] }` |
 | `files.extensions` | `{ projectKeys? }` | `{ extensions: [{ ext, count }], truncated }` |

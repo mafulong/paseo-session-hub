@@ -245,7 +245,11 @@ export const filesTreeEntrySchema = z.object({
 
 export const filesTreeRpc = defineRpc({
   name: "files.tree",
-  input: z.object({ projectKey: z.string().min(1), path: z.string().max(2000).optional() }),
+  input: z.object({
+    projectKey: z.string().min(1),
+    path: z.string().max(2000).optional(),
+    showHidden: z.boolean().optional(),
+  }),
   output: z.object({
     projectKey: z.string(),
     path: z.string(),

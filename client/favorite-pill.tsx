@@ -3,6 +3,7 @@ import { ComposerPill, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useFavoriteActions, useFavoritesQuery } from "./favorites";
+import { useImmediatePress } from "./press";
 
 function FavoritePopover({ agentId, theme, openScreen, close }: PluginComposerPillPopoverProps) {
   const favorites = useFavoritesQuery();
@@ -48,6 +49,12 @@ function FavoritePopover({ agentId, theme, openScreen, close }: PluginComposerPi
     }
   }
 
+  const fireSave = useImmediatePress(() => void handleSave());
+  const fireRemove = useImmediatePress(() => void handleRemove());
+  const fireOpenHub = useImmediatePress(() => {
+    close();
+    openScreen({ screenId: "hub" });
+  });
   const textSize = theme.fontSize?.base ?? 14;
   const smallSize = theme.fontSize?.sm ?? 12;
 
@@ -80,30 +87,30 @@ function FavoritePopover({ agentId, theme, openScreen, close }: PluginComposerPi
           accessibilityRole="button"
           accessibilityLabel="保存备注"
           disabled={busy}
-          onPress={() => void handleSave()}
+          onPressIn={fireSave}
+          onPress={fireSave}
           style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: theme.colors.accent, opacity: busy ? 0.6 : 1 }}
         >
-          <Text style={{ color: theme.colors.accentForeground, fontWeight: "600", fontSize: smallSize }}>保存备注</Text>
+          <Text pointerEvents="none" style={{ color: theme.colors.accentForeground, fontWeight: "600", fontSize: smallSize }}>保存备注</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="取消收藏"
           disabled={busy}
-          onPress={() => void handleRemove()}
+          onPressIn={fireRemove}
+          onPress={fireRemove}
           style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: theme.colors.surface2, opacity: busy ? 0.6 : 1 }}
         >
-          <Text style={{ color: theme.colors.statusDanger, fontSize: smallSize }}>取消收藏</Text>
+          <Text pointerEvents="none" style={{ color: theme.colors.statusDanger, fontSize: smallSize }}>取消收藏</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="打开会话搜索"
-          onPress={() => {
-            close();
-            openScreen({ screenId: "hub" });
-          }}
+          onPressIn={fireOpenHub}
+          onPress={fireOpenHub}
           style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: theme.colors.surface2 }}
         >
-          <Text style={{ color: theme.colors.foreground, fontSize: smallSize }}>打开会话搜索</Text>
+          <Text pointerEvents="none" style={{ color: theme.colors.foreground, fontSize: smallSize }}>打开会话搜索</Text>
         </Pressable>
       </View>
     </View>
@@ -116,6 +123,8 @@ export function FavoritePill({ agentId, openPopover }: PluginComposerPillItemPro
   const toast = useToast();
   const favorited = favorites.data?.favorites.some((item) => item.agentId === agentId) ?? false;
   const [busy, setBusy] = useState(false);
+
+  const firePress = useImmediatePress(() => void handlePress());
 
   async function handlePress() {
     if (favorited) {
@@ -140,7 +149,7 @@ export function FavoritePill({ agentId, openPopover }: PluginComposerPillItemPro
       label={favorited ? "已收藏" : "收藏"}
       title={favorited ? "已收藏 · 点击查看或编辑备注" : "收藏此会话"}
       disabled={busy}
-      onPress={() => void handlePress()}
+      onPress={firePress}
     />
   );
 }

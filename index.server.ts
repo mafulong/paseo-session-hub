@@ -31,7 +31,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(filesProjectsRpc, async (_input, context) => ({ projects: await files.listProjects(context.paseo as unknown as ProjectListLike) }));
   server.handle(filesTreeRpc, async (input, context) => {
     const project = await files.requireProject(context.paseo as unknown as ProjectListLike, input.projectKey);
-    return listProjectDirectory(project, input.path ?? "");
+    return listProjectDirectory(project, input.path ?? "", input.showHidden === true);
   });
   server.handle(filesReadRpc, async (input, context) => {
     const project = await files.requireProject(context.paseo as unknown as ProjectListLike, input.projectKey);

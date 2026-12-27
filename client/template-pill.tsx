@@ -3,7 +3,40 @@ import type { PluginComposerPillItemProps, PluginComposerPillPopoverProps } from
 import { ComposerPill, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
 import type { HubTemplate } from "../shared/contracts";
+import { useImmediatePress } from "./press";
 import { useTemplatesQuery } from "./templates";
+
+type Theme = PluginComposerPillPopoverProps["theme"];
+
+function TemplateOption({
+  template,
+  theme,
+  onSelect,
+}: {
+  template: HubTemplate;
+  theme: Theme;
+  onSelect: (template: HubTemplate) => void;
+}) {
+  const base = theme.fontSize?.base ?? 14;
+  const small = theme.fontSize?.sm ?? 12;
+  const fire = useImmediatePress(() => onSelect(template));
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={"插入文案 " + template.title}
+      onPressIn={fire}
+      onPress={fire}
+      style={{ padding: 10, borderRadius: 8, backgroundColor: theme.colors.surface2, gap: 3 }}
+    >
+      <Text pointerEvents="none" numberOfLines={1} style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: base }}>
+        {template.title}
+      </Text>
+      <Text pointerEvents="none" numberOfLines={2} style={{ color: theme.colors.foregroundMuted, fontSize: small, lineHeight: small * 1.45 }}>
+        {template.text}
+      </Text>
+    </Pressable>
+  );
+}
 
 function TemplatePopover({ agentId, theme, close, openScreen }: PluginComposerPillPopoverProps) {
   const templatesQuery = useTemplatesQuery();
@@ -12,6 +45,10 @@ function TemplatePopover({ agentId, theme, close, openScreen }: PluginComposerPi
   const templates = templatesQuery.data?.templates ?? [];
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
+  const fireManage = useImmediatePress(() => {
+    close();
+    openScreen({ screenId: "templates" });
+  });
 
   async function applyTemplate(template: HubTemplate) {
     const composer = composers[0];
@@ -41,45 +78,36 @@ function TemplatePopover({ agentId, theme, close, openScreen }: PluginComposerPi
       ) : (
         <ScrollView style={{ maxHeight: 260 }} contentContainerStyle={{ gap: 6 }}>
           {templates.map((template) => (
-            <Pressable
+            <TemplateOption
               key={template.id}
-              accessibilityRole="button"
-              accessibilityLabel={"插入文案 " + template.title}
-              onPress={() => void applyTemplate(template)}
-              style={{ padding: 10, borderRadius: 8, backgroundColor: theme.colors.surface2, gap: 3 }}
-            >
-              <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: base }}>
-                {template.title}
-              </Text>
-              <Text numberOfLines={2} style={{ color: theme.colors.foregroundMuted, fontSize: small, lineHeight: small * 1.45 }}>
-                {template.text}
-              </Text>
-            </Pressable>
+              template={template}
+              theme={theme}
+              onSelect={(item) => void applyTemplate(item)}
+            />
           ))}
         </ScrollView>
       )}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="管理或新建文案"
-        onPress={() => {
-          close();
-          openScreen({ screenId: "templates" });
-        }}
-        style={{ paddingVertical: 4 }}
+        onPressIn={fireManage}
+        onPress={fireManage}
+        style={{ minHeight: 30, justifyContent: "center", paddingVertical: 4 }}
       >
-        <Text style={{ color: theme.colors.accent, fontSize: small, fontWeight: "600" }}>管理 / 新建文案</Text>
+        <Text pointerEvents="none" style={{ color: theme.colors.accent, fontSize: small, fontWeight: "600" }}>管理 / 新建文案</Text>
       </Pressable>
     </View>
   );
 }
 
 export function TemplatePill({ openPopover }: PluginComposerPillItemProps) {
+  const fire = useImmediatePress(() => openPopover(TemplatePopover));
   return (
     <ComposerPill
       icon="FileText"
       label="快捷文案"
       title="快速插入快捷文案"
-      onPress={() => openPopover(TemplatePopover)}
+      onPress={fire}
     />
   );
 }
