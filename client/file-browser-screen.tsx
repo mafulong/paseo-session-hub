@@ -702,7 +702,7 @@ export function FileBrowserScreen({ theme, layout }: PluginScreenProps) {
                   backgroundColor: showHidden ? theme.colors.accent : theme.colors.surface1,
                 }}
               >
-                <Icon name={showHidden ? "Eye" : "EyeOff"} size={13} color={showHidden ? theme.colors.accentForeground : theme.colors.foregroundMuted} />
+                <Icon name="Eye" size={13} color={showHidden ? theme.colors.accentForeground : theme.colors.foregroundMuted} />
                 <Text pointerEvents="none" style={{ color: showHidden ? theme.colors.accentForeground : theme.colors.foregroundMuted, fontSize: small, fontWeight: showHidden ? "600" : "500" }}>
                   显示隐藏项
                 </Text>

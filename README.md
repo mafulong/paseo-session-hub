@@ -1,6 +1,6 @@
 # Session Hub · 会话搜索（Paseo 插件）
 
-为 [Paseo](https://paseo.sh) 增加：**会话搜索与收藏备注**、**会话 Fork**、**快捷文案**（可一键插入输入框的提示词），以及**文件浏览器**（项目目录树、文件内容搜索、打开文件预览）。
+为 [Paseo](https://paseo.sh) 增加：**会话搜索与收藏备注**、**会话 Fork**、**快捷文案**（可一键插入输入框的提示词）、**文件浏览器**（项目目录树、文件内容搜索、打开文件预览），以及**Git 状态**（分支与工作区变更、提交历史、未提交与提交 diff 查看）。
 
 > English overview for the plugin registry: [OVERVIEW.md](OVERVIEW.md) · 中文：本文件
 
@@ -14,6 +14,7 @@
 - **会话 Fork**：输入框上方「Fork」胶囊（收藏与快捷文案之间）或卡片「Fork」按钮，基于当前会话上下文在同一工作区创建新会话并尝试自动打开；沿用原 provider/模型/thinking，不继承原权限模式。
 - **快捷文案**：侧边栏顶部独立入口「快捷文案」维护一组常用提示词；输入框上方「快捷文案」胶囊可快速选择并插入当前输入框（不会自动发送）；支持新增、编辑、删除。
 - **文件浏览器**：侧边栏顶部独立入口「文件浏览器」；选择项目后以多层目录树浏览（类似 VS Code 的展开/折叠），点击文件预览内容；支持**内容搜索**，可按**项目（多选）**与**文件后缀（多选）**过滤，点击匹配结果打开文件。
+- **Git 状态**：侧边栏顶部独立入口「Git 状态」；按项目查看当前分支、暂存/未暂存/未跟踪变更与最近提交，点击文件或分组查看未提交 diff，点击提交查看提交信息、变更文件列表与文件/完整 diff（只读）。
 - **本机运行、无外网请求**：索引、收藏、文案都在 daemon 主机本地保存，不访问外部网络服务、无遥测。
 
 ## 环境要求
@@ -64,14 +65,15 @@ paseo plugin install /绝对路径/paseo-session-hub
 | --- | --- | --- |
 | 侧边栏顶部「会话搜索」 | 左侧边栏最上方第 1 行（书签图标） | 打开会话搜索页面 |
 | 侧边栏顶部「文件浏览器」 | 左侧边栏最上方第 2 行（文件夹图标） | 打开文件浏览器页面 |
-| 侧边栏顶部「快捷文案」 | 左侧边栏最上方第 3 行（文档图标） | 打开快捷文案管理页面 |
+| 侧边栏顶部「Git 状态」 | 左侧边栏最上方第 3 行（分支图标） | 打开 Git 状态页面 |
+| 侧边栏顶部「快捷文案」 | 左侧边栏最上方第 4 行（文档图标） | 打开快捷文案管理页面 |
 | 「收藏 / 已收藏」胶囊 | 每个已打开会话输入框上方 | 一键收藏；已收藏时点击打开备注弹层 |
 | 「Fork」胶囊 | 会话输入框上方（收藏与快捷文案之间） | 基于当前会话上下文创建新会话 |
 | 「快捷文案」胶囊 | 会话输入框上方 | 打开快捷文案列表并插入输入框 |
-| 命令面板 ⌘K / Ctrl+K | 搜索「会话搜索」「文件浏览器」「快捷文案」 | 打开对应页面 |
+| 命令面板 ⌘K / Ctrl+K | 搜索「会话搜索」「文件浏览器」「Git 状态」「快捷文案」 | 打开对应页面 |
 | 快捷键 `Mod+Alt+F`（⌥⌘F） | 全局 | 打开会话搜索页面（可在 设置 → 快捷键 修改） |
 
-> 新建工作区的草稿页没有已有会话，不显示「收藏 / Fork / 快捷文案」胶囊；三个页面仍可从侧边栏顶部和命令面板打开。
+> 新建工作区的草稿页没有已有会话，不显示「收藏 / Fork / 快捷文案」胶囊；四个页面仍可从侧边栏顶部和命令面板打开。
 
 ### 会话搜索
 
@@ -128,6 +130,17 @@ paseo plugin install /绝对路径/paseo-session-hub
 - 文件浏览器所有操作都是**只读**的，不会修改或删除文件。
 - 所有按钮/胶囊/筛选控件在按下时立即触发并给出反馈（选中态变化、toast 或界面跳转），并做了重复触发保护。
 
+### Git 状态
+
+- **入口与项目**：侧边栏顶部第 3 行「Git 状态」（文件浏览器下方、快捷文案上方），也可从命令面板「打开 Git 状态」进入。顶部列出 Paseo 已注册项目中包含 `.git` 的仓库（或 kind 为 git），默认选中第一个，可点击切换；右侧「刷新」按钮重新读取状态。
+- **分支与变更**：显示当前分支（含分离 HEAD 标记）、上游分支、ahead/behind、尚无提交提示；变更按 VS Code 风格分为「暂存更改」「更改」「未跟踪」，以及「最近提交」列表（默认最近 30 条，显示短 hash、提交信息、作者与相对时间）。
+- **查看 diff**：
+  - 点击单个变更文件查看未提交 diff：暂存文件用 `git diff --cached`，工作区文件用 `git diff`，未跟踪文件用 `git diff --no-index`（大于 1 MB 的未跟踪文件跳过并提示）；未跟踪目录会提示在文件浏览器中查看。
+  - 点击「暂存更改」/「更改」分组标题可查看该组全部未提交 diff。
+  - 点击最近提交查看提交信息、正文与变更文件列表；点击文件查看该文件在该提交中的 diff，点击「查看完整 diff」查看整次提交 patch。
+- **性能与内存**：git 命令直接通过 `execFile("git", args)` 调用（不经过 shell），8 秒超时、2 MB 输出上限、`GIT_OPTIONAL_LOCKS=0`（不写 index 锁）；状态每类最多 300 条、最近提交最多 30 条（上限 50）、单次提交文件最多 500 个；单个 diff 截断到 200 KB，前端按行虚拟化渲染且最多 5000 行；diff/提交查询缓存保留 15–30 秒；commit hash 仅接受 4–64 位十六进制，文件路径限制在项目目录内。
+- **只读**：仅执行 `status/log/show/diff/diff-tree` 等读取命令，不会提交、暂存、检出或修改任何文件。
+
 ## 数据与存储
 
 索引与用户数据位于 daemon 主机的插件数据目录：
@@ -169,6 +182,7 @@ paseo plugin install /绝对路径/paseo-session-hub
 - 会话索引常驻内存，消息预计算小写文本；时间/项目/目录过滤在关键词匹配前剪枝；每会话只生成前 3 条片段。基准：20,000 条消息 / 约 217 万字符单次搜索约 3–5 ms。
 - 存储压测（1 个 20,000 条大会话 + 5 个 200 条小会话，共 21,005 条消息）：首次全量同步 127 ms、首次写 6 个分片 37 ms（压缩后约 307 KB）、追加 5 条消息增量同步 8 ms + 仅重写大会话分片 33 ms、重载 53 ms、搜索 6 ms。
 - 文件内容搜索使用 4 路并发异步读取并有文件数/目录数/时间/结果数上限；实测 tools 项目（15 个匹配文件）约 6–7 ms，全项目扫描在上限处约 150 ms 截断返回。
+- Git 状态按需执行 git 子进程（8 秒超时 / 2 MB 输出上限），状态与提交列表上限 300 条/30 条，单个 diff 截断 200 KB 且前端虚拟化渲染（≤5000 行）；不缓存大块 diff（15 秒后释放）。
 
 ## 插件接口（RPC）
 
@@ -188,6 +202,12 @@ paseo plugin install /绝对路径/paseo-session-hub
 | `files.read` | `{ projectKey, path }` | `{ projectKey, path, name, ext, size, truncated, binary, content }` |
 | `files.search` | `{ query, projectKeys?, extensions?, limit? }` | `{ query, totalFiles, truncated, tookMs, files: [{ projectKey, projectName, path, name, ext, size, matchCount, matches }] }` |
 | `files.extensions` | `{ projectKeys? }` | `{ extensions: [{ ext, count }], truncated }` |
+| `git.projects` | `{} ` | `{ projects: [{ key, name, root }] }`（仅包含 Git 项目） |
+| `git.status` | `{ projectKey }` | `{ projectKey, branch, detached, upstream, ahead, behind, noCommits, staged, unstaged, untracked, truncated }` |
+| `git.diff` | `{ projectKey, path?, staged?, untracked? }` | `{ projectKey, diff, truncated }` |
+| `git.commits` | `{ projectKey, limit? }` | `{ projectKey, commits: [{ hash, shortHash, subject, author, authoredAt, parents }] }` |
+| `git.commit` | `{ projectKey, hash }` | `{ projectKey, commit: { hash, shortHash, subject, body, author, authoredAt, parents, files, filesTruncated } }` |
+| `git.commitDiff` | `{ projectKey, hash, path? }` | `{ projectKey, hash, path, diff, truncated }` |
 
 服务端钩子：`agent.turn.after` / `agent.create.after` / `agent.archive.after`。
 
@@ -198,13 +218,14 @@ paseo-plugin/ (repo: paseo-session-hub)
 ├── paseo-plugin.json / package.json / tsconfig.json
 ├── OVERVIEW.md / OVERVIEW.zh-CN.md
 ├── assets/screenshot-search.png
-├── index.client.tsx           # 客户端入口：页面、侧边栏三项、胶囊、动作、命令面板
+├── index.client.tsx           # 客户端入口：页面、侧边栏四项、胶囊、动作、命令面板
 ├── index.server.ts            # 服务端入口：RPC 与钩子注册
 ├── shared/contracts.ts        # 共享 Zod RPC 契约与类型
 ├── server/
 │   ├── core.ts                # 时间线游标状态机、片段/高亮、搜索与过滤排序、Fork 上下文构造
 │   ├── fork.ts                # 会话 Fork：chat_history 附件 + 新建会话
 │   ├── files.ts               # 文件浏览器后端：项目列表、目录树、文件读取、内容搜索、后缀汇总
+│   ├── git.ts                 # Git 状态后端：分支/变更/提交/diff（只读、限流与截断）
 │   └── hub.ts                 # 分片存储、增量同步、筛选、收藏与文案
 ├── client/
 │   ├── hub-screen.tsx         # 会话搜索页面
@@ -213,12 +234,14 @@ paseo-plugin/ (repo: paseo-session-hub)
 │   ├── template-pill.tsx      # 「快捷文案」胶囊与插入弹层
 │   ├── templates-screen.tsx   # 快捷文案管理页面
 │   ├── file-browser-screen.tsx# 文件浏览器页面
-│   ├── favorites.ts / templates.ts / format.ts
+│   ├── git-screen.tsx         # Git 状态页面（变更、提交、diff 查看）
+│   ├── favorites.ts / templates.ts / format.ts / press.ts
 └── test/
     ├── core.test.ts           # 核心逻辑单测 + 搜索性能基准
     ├── hub.test.ts            # 同步/搜索/筛选/分片存储/迁移/收藏/文案
     ├── fork.test.ts           # Fork 参数/回退/错误路径
-    └── files.test.ts          # 文件树/读取/内容搜索/过滤/越界与符号链接安全
+    ├── files.test.ts          # 文件树/读取/内容搜索/过滤/越界与符号链接安全
+    └── git.test.ts            # Git 状态/未提交与未跟踪 diff/提交 diff/路径与 hash 校验
 ```
 
 ## 开发与调试
@@ -226,7 +249,7 @@ paseo-plugin/ (repo: paseo-session-hub)
 ```bash
 npm install            # 仅开发/类型依赖
 npm run typecheck      # tsc --noEmit
-npm test               # 编译并运行 core / hub / fork / files 测试
+npm test               # 编译并运行 core / hub / fork / files / git 测试
 paseo plugin reload session-hub
 paseo plugin logs session-hub
 paseo plugin ls

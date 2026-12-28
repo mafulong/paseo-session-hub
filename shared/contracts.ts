@@ -320,3 +320,113 @@ export type FilesProject = z.infer<typeof filesProjectSchema>;
 export type FilesTreeEntry = z.infer<typeof filesTreeEntrySchema>;
 export type FilesSearchFile = z.infer<typeof filesSearchFileSchema>;
 export type FilesSearchMatch = z.infer<typeof filesSearchMatchSchema>;
+
+export const gitChangeSchema = z.object({
+  path: z.string(),
+  origPath: z.string().nullable(),
+  code: z.string(),
+});
+
+export const gitProjectSchema = z.object({
+  key: z.string(),
+  name: z.string(),
+  root: z.string(),
+});
+
+export const gitProjectsRpc = defineRpc({
+  name: "git.projects",
+  input: z.object({}),
+  output: z.object({ projects: z.array(gitProjectSchema) }),
+});
+
+export const gitStatusRpc = defineRpc({
+  name: "git.status",
+  input: z.object({ projectKey: z.string().min(1) }),
+  output: z.object({
+    projectKey: z.string(),
+    branch: z.string(),
+    detached: z.boolean(),
+    upstream: z.string().nullable(),
+    ahead: z.number().int(),
+    behind: z.number().int(),
+    noCommits: z.boolean(),
+    staged: z.array(gitChangeSchema),
+    unstaged: z.array(gitChangeSchema),
+    untracked: z.array(gitChangeSchema),
+    truncated: z.boolean(),
+  }),
+});
+
+export const gitDiffRpc = defineRpc({
+  name: "git.diff",
+  input: z.object({
+    projectKey: z.string().min(1),
+    path: z.string().max(2000).optional(),
+    staged: z.boolean().optional(),
+    untracked: z.boolean().optional(),
+  }),
+  output: z.object({
+    projectKey: z.string(),
+    diff: z.string(),
+    truncated: z.boolean(),
+  }),
+});
+
+export const gitCommitSummarySchema = z.object({
+  hash: z.string(),
+  shortHash: z.string(),
+  subject: z.string(),
+  author: z.string(),
+  authoredAt: z.string(),
+  parents: z.array(z.string()),
+});
+
+export const gitCommitsRpc = defineRpc({
+  name: "git.commits",
+  input: z.object({
+    projectKey: z.string().min(1),
+    limit: z.number().int().min(1).max(50).optional(),
+  }),
+  output: z.object({
+    projectKey: z.string(),
+    commits: z.array(gitCommitSummarySchema),
+  }),
+});
+
+export const gitCommitRpc = defineRpc({
+  name: "git.commit",
+  input: z.object({
+    projectKey: z.string().min(1),
+    hash: z.string().min(4).max(64),
+  }),
+  output: z.object({
+    projectKey: z.string(),
+    commit: gitCommitSummarySchema.extend({
+      body: z.string(),
+      files: z.array(gitChangeSchema),
+      filesTruncated: z.boolean(),
+    }),
+  }),
+});
+
+export const gitCommitDiffRpc = defineRpc({
+  name: "git.commit.diff",
+  input: z.object({
+    projectKey: z.string().min(1),
+    hash: z.string().min(4).max(64),
+    path: z.string().max(2000).optional(),
+  }),
+  output: z.object({
+    projectKey: z.string(),
+    hash: z.string(),
+    path: z.string().nullable(),
+    diff: z.string(),
+    truncated: z.boolean(),
+  }),
+});
+
+export type GitProject = z.infer<typeof gitProjectSchema>;
+export type GitChange = z.infer<typeof gitChangeSchema>;
+export type GitStatus = z.infer<typeof gitStatusRpc.output>;
+export type GitCommitSummary = z.infer<typeof gitCommitSummarySchema>;
+export type GitCommitDetail = z.infer<typeof gitCommitRpc.output>["commit"];

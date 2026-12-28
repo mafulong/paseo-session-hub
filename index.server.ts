@@ -1,8 +1,15 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { FilesService, listProjectDirectory, readProjectFile, searchProjectFiles, type ProjectListLike } from "./server/files";
 import { forkSession, type ForkPaseoLike } from "./server/fork";
+import { GitService } from "./server/git";
 import { SessionHub, type PaseoLike } from "./server/hub";
 import {
+  gitCommitDiffRpc,
+  gitCommitRpc,
+  gitCommitsRpc,
+  gitDiffRpc,
+  gitProjectsRpc,
+  gitStatusRpc,
   hubFavoriteRemoveRpc,
   hubFavoriteSetRpc,
   filesExtensionsRpc,
@@ -26,6 +33,7 @@ import {
 export default function contribute(server: PluginServerContext) {
   const hub = new SessionHub();
   const files = new FilesService();
+  const git = new GitService(files);
 
   server.handle(hubSearchRpc, (input) => hub.search(input));
   server.handle(filesProjectsRpc, async (_input, context) => ({ projects: await files.listProjects(context.paseo as unknown as ProjectListLike) }));
@@ -42,6 +50,20 @@ export default function contribute(server: PluginServerContext) {
     return searchProjectFiles(projects, input);
   });
   server.handle(filesExtensionsRpc, async (input, context) => files.extensions(context.paseo as unknown as ProjectListLike, input.projectKeys));
+  server.handle(gitProjectsRpc, async (_input, context) => ({ projects: await git.listProjects(context.paseo as unknown as ProjectListLike) }));
+  server.handle(gitStatusRpc, (input, context) => git.status(context.paseo as unknown as ProjectListLike, input.projectKey));
+  server.handle(gitDiffRpc, (input, context) =>
+    git.diff(context.paseo as unknown as ProjectListLike, input.projectKey, input),
+  );
+  server.handle(gitCommitsRpc, (input, context) =>
+    git.commits(context.paseo as unknown as ProjectListLike, input.projectKey, input.limit),
+  );
+  server.handle(gitCommitRpc, (input, context) =>
+    git.commit(context.paseo as unknown as ProjectListLike, input.projectKey, input.hash),
+  );
+  server.handle(gitCommitDiffRpc, (input, context) =>
+    git.commitDiff(context.paseo as unknown as ProjectListLike, input.projectKey, input.hash, input.path),
+  );
   server.handle(hubSessionsRpc, (input) => hub.listSessions(input));
   server.handle(hubFavoritesListRpc, () => ({ favorites: hub.listFavorites() }));
   server.handle(hubProjectsRpc, () => ({ projects: hub.projects() }));

@@ -1,7 +1,7 @@
 {
   "name": "paseo-session-hub",
-  "version": "1.5.0",
-  "description": "Paseo plugin: session search and bookmarks, quick prompt snippets, context forks, and a read-only file browser with content search",
+  "version": "1.6.0",
+  "description": "Paseo plugin: session search and bookmarks, quick prompt snippets, context forks, a read-only file browser with content search, and a read-only git status and diff viewer",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
@@ -21,7 +21,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsc test/core.test.ts test/hub.test.ts test/fork.test.ts test/files.test.ts --outDir .test-dist --module commonjs --target es2022 --moduleResolution node --esModuleInterop --skipLibCheck --strict && node .test-dist/test/core.test.js && node .test-dist/test/hub.test.js && node .test-dist/test/fork.test.js && node .test-dist/test/files.test.js"
+    "test": "tsc test/core.test.ts test/hub.test.ts test/fork.test.ts test/files.test.ts test/git.test.ts --outDir .test-dist --module commonjs --target es2022 --moduleResolution node --esModuleInterop --skipLibCheck --strict && node .test-dist/test/core.test.js && node .test-dist/test/hub.test.js && node .test-dist/test/fork.test.js && node .test-dist/test/files.test.js && node .test-dist/test/git.test.js"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.22.4",
