@@ -253,25 +253,33 @@ export async function searchProjectFiles(
 
   const pushChildren = async (item: Extract<WorkItem, { kind: "dir" }>) => {
     dirsSeen++;
-    const dirents = await fsp.readdir(item.abs, { withFileTypes: true }).catch(() => []);
-    for (const dirent of dirents) {
-      if (dirent.isSymbolicLink()) continue;
-      const rel = item.rel ? item.rel + "/" + dirent.name : dirent.name;
-      const abs = path.join(item.abs, dirent.name);
-      if (dirent.isDirectory()) {
-        if (IGNORED_SEARCH_DIRS.has(dirent.name)) continue;
-        if (dirsSeen >= SEARCH_MAX_DIRS) {
-          truncated = true;
-          stopped = true;
-          continue;
+    let dir: Awaited<ReturnType<typeof fsp.opendir>> | null = null;
+    try {
+      dir = await fsp.opendir(item.abs);
+      for await (const dirent of dir) {
+        if (stopped) break;
+        if (dirent.isSymbolicLink()) continue;
+        const rel = item.rel ? item.rel + "/" + dirent.name : dirent.name;
+        const abs = path.join(item.abs, dirent.name);
+        if (dirent.isDirectory()) {
+          if (IGNORED_SEARCH_DIRS.has(dirent.name)) continue;
+          if (dirsSeen >= SEARCH_MAX_DIRS) {
+            truncated = true;
+            stopped = true;
+            continue;
+          }
+          dirsSeen++;
+          queue.push({ kind: "dir", project: item.project, rel, abs });
+        } else if (dirent.isFile()) {
+          const ext = extensionOf(dirent.name);
+          if (extSet && !extSet.has(ext)) continue;
+          queue.push({ kind: "file", project: item.project, rel, abs, name: dirent.name, ext });
         }
-        dirsSeen++;
-        queue.push({ kind: "dir", project: item.project, rel, abs });
-      } else if (dirent.isFile()) {
-        const ext = extensionOf(dirent.name);
-        if (extSet && !extSet.has(ext)) continue;
-        queue.push({ kind: "file", project: item.project, rel, abs, name: dirent.name, ext });
       }
+    } catch {
+      // Unreadable directories are skipped.
+    } finally {
+      if (dir) await dir.close().catch(() => undefined);
     }
   };
 
@@ -324,16 +332,19 @@ export async function searchProjectFiles(
 
   await new Promise<void>((resolve) => {
     let active = 0;
+    let head = 0;
     const finish = () => {
-      if (active === 0 && (queue.length === 0 || stopped)) resolve();
+      if (active === 0 && (head >= queue.length || stopped)) resolve();
     };
     const pump = () => {
       if (!stopped && Date.now() - started > SEARCH_TIME_BUDGET_MS) {
         truncated = true;
         stopped = true;
       }
-      while (!stopped && active < SEARCH_CONCURRENCY && queue.length > 0) {
-        const item = queue.shift()!;
+      while (!stopped && active < SEARCH_CONCURRENCY && head < queue.length) {
+        const item = queue[head]!;
+        queue[head] = undefined as unknown as WorkItem;
+        head++;
         active++;
         const run = item.kind === "dir" ? pushChildren(item) : processFile(item);
         void run.catch(() => undefined).finally(() => {
@@ -361,37 +372,48 @@ export async function collectProjectExtensions(projects: ProjectRoot[]): Promise
   let truncated = false;
   await new Promise<void>((resolve) => {
     let active = 0;
+    let head = 0;
     const finish = () => {
-      if (active === 0 && (queue.length === 0 || stopped)) resolve();
+      if (active === 0 && (head >= queue.length || stopped)) resolve();
     };
     const pump = () => {
-      while (!stopped && active < SEARCH_CONCURRENCY && queue.length > 0) {
-        const item = queue.shift()!;
+      while (!stopped && active < SEARCH_CONCURRENCY && head < queue.length) {
+        const item = queue[head]!;
+        queue[head] = undefined as unknown as { abs: string };
+        head++;
         active++;
         const run = (async () => {
-          const dirents = await fsp.readdir(item.abs, { withFileTypes: true }).catch(() => []);
-          for (const dirent of dirents) {
-            if (dirent.isSymbolicLink()) continue;
-            const abs = path.join(item.abs, dirent.name);
-            if (dirent.isDirectory()) {
-              if (IGNORED_SEARCH_DIRS.has(dirent.name)) continue;
-              if (dirsSeen >= EXTENSIONS_MAX_DIRS) {
-                truncated = true;
-                stopped = true;
-                return;
+          let dir: Awaited<ReturnType<typeof fsp.opendir>> | null = null;
+          try {
+            dir = await fsp.opendir(item.abs);
+            for await (const dirent of dir) {
+              if (stopped) break;
+              if (dirent.isSymbolicLink()) continue;
+              const abs = path.join(item.abs, dirent.name);
+              if (dirent.isDirectory()) {
+                if (IGNORED_SEARCH_DIRS.has(dirent.name)) continue;
+                if (dirsSeen >= EXTENSIONS_MAX_DIRS) {
+                  truncated = true;
+                  stopped = true;
+                  break;
+                }
+                dirsSeen++;
+                queue.push({ abs });
+              } else if (dirent.isFile()) {
+                if (scanned >= EXTENSIONS_SCAN_MAX_FILES) {
+                  truncated = true;
+                  stopped = true;
+                  break;
+                }
+                scanned++;
+                const ext = extensionOf(dirent.name);
+                if (ext) counts.set(ext, (counts.get(ext) ?? 0) + 1);
               }
-              dirsSeen++;
-              queue.push({ abs });
-            } else if (dirent.isFile()) {
-              if (scanned >= EXTENSIONS_SCAN_MAX_FILES) {
-                truncated = true;
-                stopped = true;
-                return;
-              }
-              scanned++;
-              const ext = extensionOf(dirent.name);
-              if (ext) counts.set(ext, (counts.get(ext) ?? 0) + 1);
             }
+          } catch {
+            // Unreadable directories are skipped.
+          } finally {
+            if (dir) await dir.close().catch(() => undefined);
           }
         })();
         void run.catch(() => undefined).finally(() => {

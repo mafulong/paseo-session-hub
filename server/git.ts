@@ -16,6 +16,24 @@ const DEFAULT_COMMITS = 30;
 const MAX_COMMITS = 50;
 const FILE_PREVIEW_MAX_BYTES = 65536;
 const FILE_REF_MAX_BLOB_BYTES = 1024 * 1024;
+const MAX_CONCURRENT_GIT = 4;
+
+let activeGitCommands = 0;
+const gitWaiters: Array<() => void> = [];
+
+async function acquireGitSlot(): Promise<void> {
+  if (activeGitCommands < MAX_CONCURRENT_GIT) {
+    activeGitCommands++;
+    return;
+  }
+  await new Promise<void>((resolve) => gitWaiters.push(resolve));
+}
+
+function releaseGitSlot(): void {
+  const next = gitWaiters.shift();
+  if (next) next();
+  else activeGitCommands--;
+}
 
 export interface GitProject {
   key: string;
@@ -75,40 +93,45 @@ interface RunOptions {
 
 async function runGit(root: string, args: string[], options: RunOptions = {}): Promise<RunResult> {
   const fullArgs = ["--no-pager", "-c", "core.quotepath=false", "-c", "color.ui=false", "--literal-pathspecs", ...args];
+  await acquireGitSlot();
   try {
-    const { stdout, stderr } = await execFileAsync("git", fullArgs, {
-      cwd: root,
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: options.maxBuffer ?? GIT_MAX_BUFFER,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        GIT_OPTIONAL_LOCKS: "0",
-        GIT_PAGER: "cat",
-        GIT_TERMINAL_PROMPT: "0",
-      },
-    });
-    return { stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), code: 0 };
-  } catch (error) {
-    const err = error as {
-      code?: number | string;
-      stdout?: string | Buffer;
-      stderr?: string | Buffer;
-      killed?: boolean;
-      signal?: string | null;
-      message?: string;
-    };
-    if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-      throw new Error("Git 输出过大，已停止读取");
+    try {
+      const { stdout, stderr } = await execFileAsync("git", fullArgs, {
+        cwd: root,
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: options.maxBuffer ?? GIT_MAX_BUFFER,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_OPTIONAL_LOCKS: "0",
+          GIT_PAGER: "cat",
+          GIT_TERMINAL_PROMPT: "0",
+        },
+      });
+      return { stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), code: 0 };
+    } catch (error) {
+      const err = error as {
+        code?: number | string;
+        stdout?: string | Buffer;
+        stderr?: string | Buffer;
+        killed?: boolean;
+        signal?: string | null;
+        message?: string;
+      };
+      if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+        throw new Error("Git 输出过大，已停止读取");
+      }
+      const code = typeof err.code === "number" ? err.code : 1;
+      if (options.allowExitCodes?.includes(code)) {
+        return { stdout: String(err.stdout ?? ""), stderr: String(err.stderr ?? ""), code };
+      }
+      if (err.killed || err.signal) throw new Error("Git 命令超时");
+      const raw = String(err.stderr ?? "") || String(err.stdout ?? "") || err.message || "Git 命令失败";
+      const line = raw.trim().split(/\r?\n/).find((item) => item.trim().length > 0) ?? "Git 命令失败";
+      throw new Error(line.replace(/^fatal:\s*/i, ""));
     }
-    const code = typeof err.code === "number" ? err.code : 1;
-    if (options.allowExitCodes?.includes(code)) {
-      return { stdout: String(err.stdout ?? ""), stderr: String(err.stderr ?? ""), code };
-    }
-    if (err.killed || err.signal) throw new Error("Git 命令超时");
-    const raw = String(err.stderr ?? "") || String(err.stdout ?? "") || err.message || "Git 命令失败";
-    const line = raw.trim().split(/\r?\n/).find((item) => item.trim().length > 0) ?? "Git 命令失败";
-    throw new Error(line.replace(/^fatal:\s*/i, ""));
+  } finally {
+    releaseGitSlot();
   }
 }
 
