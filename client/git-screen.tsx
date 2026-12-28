@@ -2,7 +2,7 @@ import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { FlatList, Icon, Loading, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, Text, View, type TextStyle } from "react-native";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import {
   gitCommitDiffRpc,
   gitCommitRpc,
@@ -15,6 +15,7 @@ import {
   type GitProject,
 } from "../shared/contracts";
 import { formatRelativeTime } from "./format";
+import { getGithubCodePalette } from "./github-theme";
 import { useImmediatePress } from "./press";
 
 type Theme = PluginScreenProps["theme"];
@@ -287,70 +288,169 @@ function CommitRow({
   );
 }
 
-function diffLineStyle(line: string, theme: Theme): TextStyle {
-  if (line.startsWith("+++") || line.startsWith("---")) return { color: theme.colors.foregroundMuted, fontWeight: "600" };
-  if (line.startsWith("@@")) return { color: theme.colors.accent, fontWeight: "600" };
-  if (
-    line.startsWith("diff ") ||
-    line.startsWith("index ") ||
-    line.startsWith("new file") ||
-    line.startsWith("deleted file") ||
-    line.startsWith("similarity ") ||
-    line.startsWith("rename ") ||
-    line.startsWith("old mode") ||
-    line.startsWith("new mode")
-  ) {
-    return { color: theme.colors.foregroundMuted };
-  }
-  if (line.startsWith("+")) return { color: theme.colors.statusSuccess };
-  if (line.startsWith("-")) return { color: theme.colors.statusDanger };
-  return { color: theme.colors.foreground };
+type DiffKind = "add" | "del" | "ctx" | "hunk" | "meta";
+
+interface DiffRow {
+  key: string;
+  text: string;
+  kind: DiffKind;
+  oldNo: number | null;
+  newNo: number | null;
 }
 
 const MAX_DIFF_LINES = 5000;
 
-function DiffLines({ diff, theme, layout }: { diff: string; theme: Theme; layout: PluginScreenProps["layout"] }) {
+function parseDiffLines(diff: string): { rows: DiffRow[]; clipped: boolean } {
+  const raw = diff.length > 0 ? diff.split("\n") : [];
+  const clipped = raw.length > MAX_DIFF_LINES;
+  const limit = clipped ? MAX_DIFF_LINES : raw.length;
+  const rows: DiffRow[] = [];
+  let oldNo: number | null = null;
+  let newNo: number | null = null;
+  let inHunk = false;
+  for (let i = 0; i < limit; i++) {
+    const line = raw[i]!;
+    if (line.startsWith("diff --git ") || line.startsWith("diff --cc ") || line.startsWith("diff --combined ")) {
+      inHunk = false;
+      oldNo = null;
+      newNo = null;
+      rows.push({ key: "m" + i, text: line, kind: "meta", oldNo: null, newNo: null });
+      continue;
+    }
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (hunk) {
+      oldNo = Number(hunk[1]);
+      newNo = Number(hunk[2]);
+      inHunk = true;
+      rows.push({ key: "h" + i, text: line, kind: "hunk", oldNo: null, newNo: null });
+      continue;
+    }
+    if (!inHunk || oldNo === null || newNo === null) {
+      rows.push({ key: "m" + i, text: line, kind: "meta", oldNo: null, newNo: null });
+      continue;
+    }
+    if (line.startsWith("\\ No newline at end of file")) {
+      rows.push({ key: "m" + i, text: line, kind: "meta", oldNo: null, newNo: null });
+    } else if (line.startsWith("+")) {
+      rows.push({ key: "a" + i, text: line, kind: "add", oldNo: null, newNo });
+      newNo++;
+    } else if (line.startsWith("-")) {
+      rows.push({ key: "d" + i, text: line, kind: "del", oldNo, newNo: null });
+      oldNo++;
+    } else if (line.startsWith(" ")) {
+      rows.push({ key: "c" + i, text: line, kind: "ctx", oldNo, newNo });
+      oldNo++;
+      newNo++;
+    } else {
+      rows.push({ key: "m" + i, text: line, kind: "meta", oldNo: null, newNo: null });
+    }
+  }
+  return { rows, clipped };
+}
+
+function DiffRowView({
+  row,
+  theme,
+  layout,
+}: {
+  row: DiffRow;
+  theme: Theme;
+  layout: PluginScreenProps["layout"];
+}) {
   const codeSize = theme.fontSize?.code ?? 12;
-  const { lines, clipped } = useMemo(() => {
-    const all = diff.length > 0 ? diff.split("\n") : [];
-    if (all.length > MAX_DIFF_LINES) return { lines: all.slice(0, MAX_DIFF_LINES), clipped: true };
-    return { lines: all, clipped: false };
-  }, [diff]);
+  const lineHeight = codeSize * 1.55;
+  const mono = layout.platform === "ios" ? "Menlo" : "monospace";
+  const palette = getGithubCodePalette(theme);
+  if (row.kind === "hunk") {
+    return (
+      <View style={{ backgroundColor: palette.hunkBg, paddingHorizontal: 10, paddingVertical: 3 }}>
+        <Text style={{ color: palette.hunkText, fontSize: codeSize, lineHeight, fontFamily: mono, fontWeight: "600" }}>
+          {row.text.length > 0 ? row.text : " "}
+        </Text>
+      </View>
+    );
+  }
+  if (row.kind === "meta") {
+    return (
+      <View style={{ paddingHorizontal: 10, paddingVertical: 2 }}>
+        <Text style={{ color: palette.muted, fontSize: codeSize, lineHeight, fontFamily: mono }}>
+          {row.text.length > 0 ? row.text : " "}
+        </Text>
+      </View>
+    );
+  }
+  const isAdd = row.kind === "add";
+  const isDel = row.kind === "del";
+  const rowBg = isAdd ? palette.addBg : isDel ? palette.delBg : palette.bg;
+  const gutterBg = isAdd ? palette.addGutter : isDel ? palette.delGutter : palette.gutterBg;
+  const signColor = isAdd ? palette.addSign : isDel ? palette.delSign : palette.lineNumber;
+  const textColor = isAdd ? palette.addText : isDel ? palette.delText : palette.text;
+  const gutterText = isAdd ? palette.addSign : isDel ? palette.delSign : palette.lineNumber;
+  const first = row.text.slice(0, 1);
+  const rest = row.text.slice(1);
+  return (
+    <View style={{ flexDirection: "row", alignItems: "stretch", backgroundColor: rowBg }}>
+      <View style={{ flexDirection: "row", backgroundColor: gutterBg }}>
+        <Text style={{ width: 46, textAlign: "right", paddingRight: 6, color: gutterText, fontSize: codeSize, lineHeight, fontFamily: mono }}>
+          {row.oldNo ?? ""}
+        </Text>
+        <Text style={{ width: 46, textAlign: "right", paddingRight: 8, color: gutterText, fontSize: codeSize, lineHeight, fontFamily: mono }}>
+          {row.newNo ?? ""}
+        </Text>
+      </View>
+      <Text style={{ flex: 1, paddingLeft: 10, paddingRight: 10, color: textColor, fontSize: codeSize, lineHeight, fontFamily: mono }}>
+        <Text style={{ color: signColor, fontWeight: "700" }}>{first.length > 0 ? first : " "}</Text>
+        {rest}
+      </Text>
+    </View>
+  );
+}
+
+function DiffLines({ diff, theme, layout }: { diff: string; theme: Theme; layout: PluginScreenProps["layout"] }) {
+  const palette = getGithubCodePalette(theme);
+  const parsed = useMemo(() => parseDiffLines(diff), [diff]);
+  const base = theme.fontSize?.base ?? 14;
   if (diff.trim().length === 0) {
     return (
       <View style={{ padding: 16 }}>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.base ?? 14 }}>
+        <Text style={{ color: palette.muted, fontSize: base }}>
           没有可显示的 diff（可能无差异、是二进制文件或仅权限变化）。
         </Text>
       </View>
     );
   }
   return (
-    <FlatList<string>
-      data={lines}
-      keyExtractor={(_, index) => String(index)}
-      initialNumToRender={60}
-      maxToRenderPerBatch={60}
-      windowSize={5}
-      contentContainerStyle={{ padding: 12 }}
-      ListFooterComponent={
-        clipped ? (
-          <Text style={{ color: theme.colors.statusWarning, fontSize: 12, marginTop: 8 }}>diff 过长，仅显示前 {MAX_DIFF_LINES} 行</Text>
-        ) : null
-      }
-      renderItem={({ item }) => (
-        <Text
-          style={{
-            fontFamily: layout.platform === "ios" ? "Menlo" : "monospace",
-            fontSize: codeSize,
-            lineHeight: codeSize * 1.45,
-            ...diffLineStyle(item, theme),
-          }}
-        >
-          {item.length > 0 ? item : " "}
-        </Text>
-      )}
-    />
+    <View
+      style={{
+        flex: 1,
+        minHeight: 0,
+        margin: 12,
+        marginTop: 8,
+        borderWidth: 1,
+        borderColor: palette.border,
+        borderRadius: 8,
+        backgroundColor: palette.bg,
+        overflow: "hidden",
+      }}
+    >
+      <FlatList<DiffRow>
+        data={parsed.rows}
+        keyExtractor={(row) => row.key}
+        initialNumToRender={60}
+        maxToRenderPerBatch={60}
+        windowSize={5}
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingVertical: 6 }}
+        ListFooterComponent={
+          parsed.clipped ? (
+            <Text style={{ color: theme.colors.statusWarning, fontSize: 12, paddingHorizontal: 10, paddingTop: 6 }}>
+              diff 过长，仅显示前 {MAX_DIFF_LINES} 行
+            </Text>
+          ) : null
+        }
+        renderItem={({ item }) => <DiffRowView row={item} theme={theme} layout={layout} />}
+      />
+    </View>
   );
 }
 

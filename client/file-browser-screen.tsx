@@ -13,6 +13,7 @@ import {
   type FilesSearchFile,
   type FilesTreeEntry,
 } from "../shared/contracts";
+import { getGithubCodePalette } from "./github-theme";
 import { useImmediatePress } from "./press";
 
 type Theme = PluginScreenProps["theme"];
@@ -241,6 +242,7 @@ function SearchResultCard({
   const fireOpen = useImmediatePress(onOpen);
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
+  const palette = getGithubCodePalette(theme);
   return (
     <View style={{ backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 12, padding: 12, gap: 8 }}>
       <Pressable accessibilityRole="button" accessibilityLabel={"打开文件 " + item.projectName + "/" + item.path} onPressIn={fireOpen} onPress={fireOpen} style={{ gap: 6 }}>
@@ -264,20 +266,97 @@ function SearchResultCard({
           accessibilityLabel={"打开匹配行 " + item.name + " 第 " + match.line + " 行"}
           onPressIn={fireOpen}
           onPress={fireOpen}
-          style={{ flexDirection: "row", gap: 8, padding: 8, borderRadius: 8, backgroundColor: theme.colors.surface2 }}
+          style={{ flexDirection: "row", gap: 8, padding: 8, borderRadius: 8, backgroundColor: palette.bg, borderWidth: 1, borderColor: palette.border }}
         >
-          <Text style={{ width: 42, color: theme.colors.foregroundMuted, fontSize: small, fontFamily: "monospace", paddingTop: 1 }}>{match.line}</Text>
+          <Text style={{ width: 42, color: palette.lineNumber, fontSize: small, fontFamily: "monospace", paddingTop: 1 }}>{match.line}</Text>
           <Highlighted
             text={match.text}
             ranges={match.highlights}
-            accent={theme.colors.accent}
-            style={{ flex: 1, color: theme.colors.foreground, fontSize: base, lineHeight: base * 1.45, fontFamily: "monospace" }}
+            accent={palette.addSign}
+            style={{ flex: 1, color: palette.text, fontSize: base, lineHeight: base * 1.45, fontFamily: "monospace" }}
           />
         </Pressable>
       ))}
       {item.matchCount > item.matches.length ? (
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: small - 1 }}>{"还有 " + (item.matchCount - item.matches.length) + " 行匹配，打开文件查看全部"}</Text>
       ) : null}
+    </View>
+  );
+}
+
+const MAX_PREVIEW_LINES = 10000;
+
+function FileLines({ content, theme, layout }: { content: string; theme: Theme; layout: PluginScreenProps["layout"] }) {
+  const codeSize = theme.fontSize?.code ?? 13;
+  const lineHeight = codeSize * 1.6;
+  const mono = layout.platform === "ios" ? "Menlo" : "monospace";
+  const palette = getGithubCodePalette(theme);
+  const { lines, clipped } = useMemo(() => {
+    const all = content.length > 0 ? content.split("\n") : [];
+    if (all.length > MAX_PREVIEW_LINES) return { lines: all.slice(0, MAX_PREVIEW_LINES), clipped: true };
+    return { lines: all, clipped: false };
+  }, [content]);
+  if (content.length === 0) {
+    return (
+      <View style={{ padding: 16 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.base ?? 14 }}>空文件</Text>
+      </View>
+    );
+  }
+  return (
+    <View
+      style={{
+        flex: 1,
+        minHeight: 0,
+        marginHorizontal: 12,
+        marginTop: 8,
+        marginBottom: 12,
+        borderWidth: 1,
+        borderColor: palette.border,
+        borderRadius: 8,
+        backgroundColor: palette.bg,
+        overflow: "hidden",
+      }}
+    >
+      <FlatList<string>
+        data={lines}
+        keyExtractor={(_, index) => String(index)}
+        initialNumToRender={60}
+        maxToRenderPerBatch={60}
+        windowSize={5}
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingVertical: 8 }}
+        ListFooterComponent={
+          clipped ? (
+            <Text style={{ color: theme.colors.statusWarning, fontSize: 12, paddingHorizontal: 12, paddingTop: 6 }}>
+              文件行数较多，仅显示前 {MAX_PREVIEW_LINES} 行
+            </Text>
+          ) : null
+        }
+        renderItem={({ item, index }) => (
+          <View style={{ flexDirection: "row", alignItems: "stretch" }}>
+            <View style={{ width: 54, backgroundColor: palette.gutterBg, alignItems: "flex-end", paddingRight: 12 }}>
+              <Text style={{ color: palette.lineNumber, fontSize: codeSize, lineHeight, fontFamily: mono }}>
+                {index + 1}
+              </Text>
+            </View>
+            <Text
+              selectable
+              style={{
+                flex: 1,
+                paddingLeft: 12,
+                paddingRight: 12,
+                color: palette.text,
+                fontSize: codeSize,
+                lineHeight,
+                fontFamily: mono,
+              }}
+            >
+              {item.length > 0 ? item : " "}
+            </Text>
+          </View>
+        )}
+      />
     </View>
   );
 }
@@ -344,14 +423,14 @@ function FileViewer({
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: base }}>{"二进制文件，无法预览（" + formatBytes(data.size) + "）"}</Text>
         </View>
       ) : (
-        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12 }}>
+        <View style={{ flex: 1, minHeight: 0 }}>
           {data?.truncated ? (
-            <Text style={{ color: theme.colors.statusWarning, fontSize: small, marginBottom: 8 }}>文件较大，仅显示前 64 KB</Text>
+            <Text style={{ color: theme.colors.statusWarning, fontSize: small, paddingHorizontal: 12, paddingTop: 8 }}>
+              文件较大，仅显示前 64 KB
+            </Text>
           ) : null}
-          <Text selectable style={{ color: theme.colors.foreground, fontSize: codeSize, lineHeight: codeSize * 1.5, fontFamily: layout.platform === "ios" ? "Menlo" : "monospace" }}>
-            {data?.content ?? ""}
-          </Text>
-        </ScrollView>
+          <FileLines content={data?.content ?? ""} theme={theme} layout={layout} />
+        </View>
       )}
     </View>
   );
