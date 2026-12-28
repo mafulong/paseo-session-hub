@@ -197,6 +197,27 @@ async function main(): Promise<void> {
     assert.ok(subCommitDiff.diff.includes("+v1"));
     assert.equal(subCommitDiff.diff.includes("+root"), false);
 
+    // gitignore: ignored files never appear as untracked changes (git status/diff respect .gitignore natively).
+    const ignoredRepo = path.join(dir, "ignored-repo");
+    fs.mkdirSync(ignoredRepo, { recursive: true });
+    run(ignoredRepo, ["init", "-q"], env);
+    run(ignoredRepo, ["config", "user.email", "tester@example.com"], env);
+    run(ignoredRepo, ["config", "user.name", "Tester"], env);
+    run(ignoredRepo, ["config", "commit.gpgsign", "false"], env);
+    fs.writeFileSync(path.join(ignoredRepo, ".gitignore"), "*.log\nbuild/\n");
+    fs.writeFileSync(path.join(ignoredRepo, "tracked.txt"), "tracked\n");
+    run(ignoredRepo, ["add", "."], env);
+    run(ignoredRepo, ["commit", "-qm", "init ignored repo"], env);
+    fs.writeFileSync(path.join(ignoredRepo, "debug.log"), "ignored log\n");
+    fs.mkdirSync(path.join(ignoredRepo, "build"), { recursive: true });
+    fs.writeFileSync(path.join(ignoredRepo, "build", "out.js"), "ignored build\n");
+    fs.writeFileSync(path.join(ignoredRepo, "visible.txt"), "visible\n");
+    const ignoredStatus = await getGitStatus(ignoredRepo);
+    assert.deepEqual(ignoredStatus.untracked.map((c) => c.path), ["visible.txt"]);
+    run(ignoredRepo, ["add", "-f", "debug.log"], env);
+    const forcedStatus = await getGitStatus(ignoredRepo);
+    assert.ok(forcedStatus.staged.some((c) => c.path === "debug.log" && c.code === "A"));
+
     // Empty repository has branch info, no commits and an empty commit list.
     const emptyRepo = path.join(dir, "empty");
     fs.mkdirSync(emptyRepo, { recursive: true });
