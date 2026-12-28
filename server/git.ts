@@ -14,6 +14,8 @@ const MAX_STATUS_ENTRIES = 300;
 const MAX_COMMIT_FILES = 500;
 const DEFAULT_COMMITS = 30;
 const MAX_COMMITS = 50;
+const FILE_PREVIEW_MAX_BYTES = 65536;
+const FILE_REF_MAX_BLOB_BYTES = 1024 * 1024;
 
 export interface GitProject {
   key: string;
@@ -169,6 +171,17 @@ function normalizeScopedPath(scope: RepoScope, relPath: string): string {
 export function validateHash(hash: string): string {
   const value = hash.trim();
   if (!/^[0-9a-fA-F]{4,64}$/.test(value)) throw new Error("无效的 commit hash");
+  return value;
+}
+
+export function validateRefName(ref: string): string {
+  const value = ref.trim();
+  if (!value || value.length > 200) throw new Error("无效的分支名");
+  if (value.startsWith("-") || /\s/.test(value) || value.includes("\0")) throw new Error("无效的分支名");
+  if (value.includes("..") || value.startsWith("/") || value.endsWith("/") || value.includes("//") || value === "@") {
+    throw new Error("无效的分支名");
+  }
+  if (!/^[A-Za-z0-9._\/@{}~^:+-]+$/.test(value)) throw new Error("无效的分支名");
   return value;
 }
 
@@ -379,6 +392,160 @@ export async function getCommitDiff(projectRoot: string, hashInput: string, path
   return cutDiff(res.stdout);
 }
 
+export interface GitBranchesResult {
+  current: string;
+  detached: boolean;
+  branches: string[];
+}
+
+export async function listBranches(projectRoot: string): Promise<GitBranchesResult> {
+  const scope = await resolveScope(projectRoot);
+  let current = "HEAD";
+  let detached = false;
+  try {
+    const res = await runGit(scope.repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    const name = res.stdout.trim();
+    if (name) {
+      current = name;
+      detached = name === "HEAD";
+    }
+  } catch {
+    // Empty repository (no HEAD yet): keep default branch name.
+  }
+  const res = await runGit(scope.repoRoot, ["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"], {
+    maxBuffer: 512 * 1024,
+  });
+  const branches: string[] = [];
+  const seen = new Set<string>();
+  for (const line of res.stdout.split(/\r?\n/)) {
+    const name = line.trim();
+    if (!name || name.endsWith("/HEAD")) continue;
+    if (seen.has(name)) continue;
+    if (branches.length >= 100) break;
+    seen.add(name);
+    branches.push(name);
+  }
+  branches.sort((a, b) => a.localeCompare(b));
+  return { current, detached, branches };
+}
+
+async function resolveBranchBase(
+  scope: RepoScope,
+  baseInput: string,
+): Promise<{ base: string; baseCommit: string; mergeBase: string }> {
+  const base = validateRefName(baseInput);
+  let baseCommit = "";
+  try {
+    const res = await runGit(scope.repoRoot, ["rev-parse", "--verify", "--quiet", base + "^{commit}"]);
+    baseCommit = res.stdout.trim().split(/\r?\n/)[0] ?? "";
+  } catch {
+    baseCommit = "";
+  }
+  if (!baseCommit) throw new Error("基线分支不存在：" + base);
+  let mergeBase = "";
+  try {
+    const res = await runGit(scope.repoRoot, ["merge-base", baseCommit, "HEAD"]);
+    mergeBase = res.stdout.trim().split(/\r?\n/)[0] ?? "";
+  } catch {
+    mergeBase = "";
+  }
+  return { base, baseCommit, mergeBase: mergeBase || baseCommit };
+}
+
+export async function getBranchChanges(
+  projectRoot: string,
+  baseInput: string,
+): Promise<{ base: string; mergeBase: string; files: GitChange[]; filesTruncated: boolean }> {
+  const scope = await resolveScope(projectRoot);
+  const { base, baseCommit, mergeBase } = await resolveBranchBase(scope, baseInput);
+  const args = ["diff", "--name-status", "-M", "-z", baseCommit, "HEAD"];
+  if (scope.prefix) args.push("--", scope.prefix);
+  const res = await runGit(scope.repoRoot, args);
+  const { files, truncated } = parseNameStatusZ(res.stdout);
+  return { base, mergeBase, files, filesTruncated: truncated };
+}
+
+export async function getBranchDiff(
+  projectRoot: string,
+  baseInput: string,
+  pathInput?: string,
+): Promise<{ base: string; mergeBase: string; diff: string; truncated: boolean }> {
+  const scope = await resolveScope(projectRoot);
+  const { base, baseCommit, mergeBase } = await resolveBranchBase(scope, baseInput);
+  const relPath = pathInput ? normalizeScopedPath(scope, pathInput) : null;
+  const args = ["diff", "--no-color", "--no-ext-diff", "-M", "--unified=3", baseCommit, "HEAD"];
+  if (relPath) args.push("--", relPath);
+  else if (scope.prefix) args.push("--", scope.prefix);
+  const res = await runGit(scope.repoRoot, args);
+  const cut = cutDiff(res.stdout);
+  return { base, mergeBase, diff: cut.diff, truncated: cut.truncated };
+}
+
+export interface GitFileResult {
+  path: string;
+  ref: string | null;
+  name: string;
+  size: number;
+  truncated: boolean;
+  binary: boolean;
+  content: string;
+}
+
+export async function getGitFile(projectRoot: string, pathInput: string, refInput?: string): Promise<GitFileResult> {
+  const scope = await resolveScope(projectRoot);
+  const relPath = normalizeScopedPath(scope, pathInput);
+  if (!relPath) throw new Error("请选择一个文件");
+  const name = path.posix.basename(relPath);
+  if (refInput) {
+    const ref = refInput === "HEAD" ? "HEAD" : validateHash(refInput);
+    const spec = ref + ":" + relPath;
+    let size = 0;
+    try {
+      const sizeRes = await runGit(scope.repoRoot, ["cat-file", "-s", spec]);
+      size = Number(sizeRes.stdout.trim());
+      if (!Number.isFinite(size) || size < 0) throw new Error("bad size");
+    } catch {
+      throw new Error("该版本中不存在该文件（可能已被删除）");
+    }
+    if (size > FILE_REF_MAX_BLOB_BYTES) throw new Error("文件大于 1 MB，暂不查看完整内容");
+    const res = await runGit(scope.repoRoot, ["show", spec], { maxBuffer: FILE_REF_MAX_BLOB_BYTES + 4096 });
+    const binary = res.stdout.slice(0, Math.min(8000, res.stdout.length)).includes("\0");
+    const truncated = size > FILE_PREVIEW_MAX_BYTES;
+    return {
+      path: relPath,
+      ref,
+      name,
+      size,
+      truncated,
+      binary,
+      content: binary ? "" : truncated ? res.stdout.slice(0, FILE_PREVIEW_MAX_BYTES) : res.stdout,
+    };
+  }
+  const abs = path.resolve(scope.repoRoot, relPath);
+  const stat = await fsp.stat(abs).catch(() => null);
+  if (!stat) throw new Error("文件不存在（可能已被删除）");
+  if (!stat.isFile()) throw new Error("仅支持查看文件");
+  const limit = Math.min(stat.size, FILE_PREVIEW_MAX_BYTES);
+  const handle = await fsp.open(abs, "r");
+  try {
+    const buffer = Buffer.alloc(limit);
+    const { bytesRead } = await handle.read(buffer, 0, limit, 0);
+    const slice = buffer.subarray(0, bytesRead);
+    const binary = slice.subarray(0, Math.min(8000, slice.length)).includes(0);
+    return {
+      path: relPath,
+      ref: null,
+      name,
+      size: stat.size,
+      truncated: stat.size > FILE_PREVIEW_MAX_BYTES,
+      binary,
+      content: binary ? "" : slice.toString("utf8"),
+    };
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
 async function isGitRepository(root: string): Promise<boolean> {
   const stat = await fsp.stat(path.join(root, ".git")).catch(() => null);
   return !!stat;
@@ -432,5 +599,43 @@ export class GitService {
     const project = await this.files.requireProject(paseo, projectKey);
     const result = await getCommitDiff(project.root, hash, pathInput);
     return { projectKey, hash, path: pathInput ?? null, diff: result.diff, truncated: result.truncated };
+  }
+
+  async branches(paseo: ProjectListLike, projectKey: string): Promise<GitBranchesResult & { projectKey: string }> {
+    const project = await this.files.requireProject(paseo, projectKey);
+    const result = await listBranches(project.root);
+    return { projectKey, ...result };
+  }
+
+  async branchChanges(
+    paseo: ProjectListLike,
+    projectKey: string,
+    base: string,
+  ): Promise<{ projectKey: string; base: string; mergeBase: string; files: GitChange[]; filesTruncated: boolean }> {
+    const project = await this.files.requireProject(paseo, projectKey);
+    const result = await getBranchChanges(project.root, base);
+    return { projectKey, ...result };
+  }
+
+  async branchDiff(
+    paseo: ProjectListLike,
+    projectKey: string,
+    base: string,
+    pathInput?: string,
+  ): Promise<{ projectKey: string; base: string; mergeBase: string; path: string | null; diff: string; truncated: boolean }> {
+    const project = await this.files.requireProject(paseo, projectKey);
+    const result = await getBranchDiff(project.root, base, pathInput);
+    return { projectKey, base: result.base, mergeBase: result.mergeBase, path: pathInput ?? null, diff: result.diff, truncated: result.truncated };
+  }
+
+  async file(
+    paseo: ProjectListLike,
+    projectKey: string,
+    pathInput: string,
+    refInput?: string,
+  ): Promise<GitFileResult & { projectKey: string }> {
+    const project = await this.files.requireProject(paseo, projectKey);
+    const result = await getGitFile(project.root, pathInput, refInput);
+    return { projectKey, ...result };
   }
 }

@@ -4,10 +4,14 @@ import { forkSession, type ForkPaseoLike } from "./server/fork";
 import { GitService } from "./server/git";
 import { SessionHub, type PaseoLike } from "./server/hub";
 import {
+  gitBranchesRpc,
+  gitBranchChangesRpc,
+  gitBranchDiffRpc,
   gitCommitDiffRpc,
   gitCommitRpc,
   gitCommitsRpc,
   gitDiffRpc,
+  gitFileRpc,
   gitProjectsRpc,
   gitStatusRpc,
   hubFavoriteRemoveRpc,
@@ -63,6 +67,18 @@ export default function contribute(server: PluginServerContext) {
   );
   server.handle(gitCommitDiffRpc, (input, context) =>
     git.commitDiff(context.paseo as unknown as ProjectListLike, input.projectKey, input.hash, input.path),
+  );
+  server.handle(gitBranchesRpc, (input, context) =>
+    git.branches(context.paseo as unknown as ProjectListLike, input.projectKey),
+  );
+  server.handle(gitBranchChangesRpc, (input, context) =>
+    git.branchChanges(context.paseo as unknown as ProjectListLike, input.projectKey, input.base),
+  );
+  server.handle(gitBranchDiffRpc, (input, context) =>
+    git.branchDiff(context.paseo as unknown as ProjectListLike, input.projectKey, input.base, input.path),
+  );
+  server.handle(gitFileRpc, (input, context) =>
+    git.file(context.paseo as unknown as ProjectListLike, input.projectKey, input.path, input.ref),
   );
   server.handle(hubSessionsRpc, (input) => hub.listSessions(input));
   server.handle(hubFavoritesListRpc, () => ({ favorites: hub.listFavorites() }));

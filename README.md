@@ -1,6 +1,6 @@
 # Session Hub · 会话搜索（Paseo 插件）
 
-为 [Paseo](https://paseo.sh) 增加：**会话搜索与收藏备注**、**会话 Fork**、**快捷文案**（可一键插入输入框的提示词）、**文件浏览器**（项目目录树、文件内容搜索、打开文件预览），以及**Git 状态**（分支与工作区变更、提交历史、未提交与提交 diff 查看）。
+为 [Paseo](https://paseo.sh) 增加：**会话搜索与收藏备注**、**会话 Fork**、**快捷文案**（可一键插入输入框的提示词）、**文件浏览器**（项目目录树、文件内容搜索、打开文件预览），以及**Git 状态**（分支与工作区变更、分支/提交/未提交 diff、完整文件查看）。
 
 > English overview for the plugin registry: [OVERVIEW.md](OVERVIEW.md) · 中文：本文件
 
@@ -14,7 +14,7 @@
 - **会话 Fork**：输入框上方「Fork」胶囊（收藏与快捷文案之间）或卡片「Fork」按钮，基于当前会话上下文在同一工作区创建新会话并尝试自动打开；沿用原 provider/模型/thinking，不继承原权限模式。
 - **快捷文案**：侧边栏顶部独立入口「快捷文案」维护一组常用提示词；输入框上方「快捷文案」胶囊可快速选择并插入当前输入框（不会自动发送）；支持新增、编辑、删除。
 - **文件浏览器**：侧边栏顶部独立入口「文件浏览器」；选择项目后以多层目录树浏览（类似 VS Code 的展开/折叠），点击文件预览内容；支持**内容搜索**，可按**项目（多选）**与**文件后缀（多选）**过滤，点击匹配结果打开文件。
-- **Git 状态**：侧边栏顶部独立入口「Git 状态」；按项目查看当前分支、暂存/未暂存/未跟踪变更与最近提交，点击文件或分组查看未提交 diff，点击提交查看提交信息、变更文件列表与文件/完整 diff（只读）。
+- **Git 状态**：侧边栏顶部独立入口「Git 状态」；按项目查看当前分支、暂存/未暂存/未跟踪变更与最近提交；可选择基线分支查看分支 diff；点击文件或分组查看未提交/分支/提交 diff；diff 面板可点「查看完整文件」查看带行号与 GitHub 主题的完整文件内容（只读）。
 - **本机运行、无外网请求**：索引、收藏、文案都在 daemon 主机本地保存，不访问外部网络服务、无遥测。
 
 ## 环境要求
@@ -134,11 +134,13 @@ paseo plugin install /绝对路径/paseo-session-hub
 
 - **入口与项目**：侧边栏顶部第 3 行「Git 状态」（文件浏览器下方、快捷文案上方），也可从命令面板「打开 Git 状态」进入。顶部列出 Paseo 已注册项目中包含 `.git` 的仓库（或 kind 为 git），默认选中第一个，可点击切换；右侧「刷新」按钮重新读取状态。
 - **分支与变更**：显示当前分支（含分离 HEAD 标记）、上游分支、ahead/behind、尚无提交提示；变更按 VS Code 风格分为「暂存更改」「更改」「未跟踪」，以及「最近提交」列表（默认最近 30 条，显示短 hash、提交信息、作者与相对时间）。
+- **分支对比**：左侧「选择基线」可在已列出的本地/远程分支中选择基线（最多 100 个；默认优先 upstream，其次 main/master/origin/main/origin/master/develop 等），显示当前分支与基线之间的变更文件列表「分支更改 · <基线>」；点击文件查看该文件的分支 diff，点击分组标题查看全部分支 diff。分支 diff 直接比较两个分支树（无共同祖先也可用），同样带 GitHub 配色、双列行号与 200 KB / 5000 行限制。
 - **查看 diff**：
   - 点击单个变更文件查看未提交 diff：暂存文件用 `git diff --cached`，工作区文件用 `git diff`，未跟踪文件用 `git diff --no-index`（大于 1 MB 的未跟踪文件跳过并提示）；未跟踪目录会提示在文件浏览器中查看。diff 区域采用 GitHub 风格配色（浅色/深色自适应）：旧/新双列行号、新增行绿色背景与绿色行号、删除行红色背景与红色行号、hunk 蓝色高亮；行内容虚拟化渲染（最多 5000 行）。
   - 点击「暂存更改」/「更改」分组标题可查看该组全部未提交 diff。
   - 点击最近提交查看提交信息、正文与变更文件列表；点击文件查看该文件在该提交中的 diff，点击「查看完整 diff」查看整次提交 patch。
-- **性能与内存**：git 命令直接通过 `execFile("git", args)` 调用（不经过 shell），8 秒超时、2 MB 输出上限、`GIT_OPTIONAL_LOCKS=0`（不写 index 锁）；状态每类最多 300 条、最近提交最多 30 条（上限 50）、单次提交文件最多 500 个；单个 diff 截断到 200 KB，前端按行虚拟化渲染且最多 5000 行；diff/提交查询缓存保留 15–30 秒；commit hash 仅接受 4–64 位十六进制，文件路径限制在项目目录内。
+- **查看完整文件**：单文件 diff 面板点击「查看完整文件」可查看完整内容：未提交/未跟踪文件读取工作区内容，提交 diff 读取该提交版本，分支 diff 读取当前 HEAD 版本；带行号、GitHub 主题（浅色/深色自适应）与虚拟化渲染（最多 10000 行）；最多 64 KB，二进制文件仅提示大小，版本文件超过 1 MB 时提示暂不查看；可点「返回」回到原 diff 或「关闭」。
+- **性能与内存**：git 命令直接通过 `execFile("git", args)` 调用（不经过 shell），8 秒超时、2 MB 输出上限、`GIT_OPTIONAL_LOCKS=0`（不写 index 锁）；状态每类最多 300 条、最近提交最多 30 条（上限 50）、单次提交与分支更改文件最多 500 个；单个 diff 截断到 200 KB，前端按行虚拟化渲染且最多 5000 行；完整文件最多 64 KB / 10000 行，版本 blob 超过 1 MB 拒绝读取；diff/文件查询缓存保留 15–30 秒且失败不重试；commit hash 仅接受 4–64 位十六进制，分支名与文件路径均做校验并限制在项目目录内。
 - **只读**：仅执行 `status/log/show/diff/diff-tree` 等读取命令，不会提交、暂存、检出或修改任何文件。
 
 ## 数据与存储
@@ -207,7 +209,11 @@ paseo plugin install /绝对路径/paseo-session-hub
 | `git.diff` | `{ projectKey, path?, staged?, untracked? }` | `{ projectKey, diff, truncated }` |
 | `git.commits` | `{ projectKey, limit? }` | `{ projectKey, commits: [{ hash, shortHash, subject, author, authoredAt, parents }] }` |
 | `git.commit` | `{ projectKey, hash }` | `{ projectKey, commit: { hash, shortHash, subject, body, author, authoredAt, parents, files, filesTruncated } }` |
-| `git.commitDiff` | `{ projectKey, hash, path? }` | `{ projectKey, hash, path, diff, truncated }` |
+| `git.commit.diff` | `{ projectKey, hash, path? }` | `{ projectKey, hash, path, diff, truncated }` |
+| `git.branches` | `{ projectKey }` | `{ projectKey, current, detached, branches } ` |
+| `git.branch.changes` | `{ projectKey, base }` | `{ projectKey, base, mergeBase, files, filesTruncated }` |
+| `git.branch.diff` | `{ projectKey, base, path? }` | `{ projectKey, base, mergeBase, path, diff, truncated }` |
+| `git.file` | `{ projectKey, path, ref? }` | `{ projectKey, path, ref, name, size, truncated, binary, content }` |
 
 服务端钩子：`agent.turn.after` / `agent.create.after` / `agent.archive.after`。
 
@@ -234,7 +240,9 @@ paseo-plugin/ (repo: paseo-session-hub)
 │   ├── template-pill.tsx      # 「快捷文案」胶囊与插入弹层
 │   ├── templates-screen.tsx   # 快捷文案管理页面
 │   ├── file-browser-screen.tsx# 文件浏览器页面
-│   ├── git-screen.tsx         # Git 状态页面（变更、提交、diff 查看）
+│   ├── git-screen.tsx         # Git 状态页面（变更、分支对比、提交、diff、完整文件查看）
+│   ├── code-view.tsx          # GitHub 主题行号代码查看组件（文件预览与 Git 完整文件共用）
+│   ├── github-theme.ts        # GitHub 浅色/深色代码配色（带缓存）
 │   ├── favorites.ts / templates.ts / format.ts / press.ts
 └── test/
     ├── core.test.ts           # 核心逻辑单测 + 搜索性能基准

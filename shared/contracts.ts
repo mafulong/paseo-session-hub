@@ -425,6 +425,65 @@ export const gitCommitDiffRpc = defineRpc({
   }),
 });
 
+export const gitBranchesRpc = defineRpc({
+  name: "git.branches",
+  input: z.object({ projectKey: z.string().min(1) }),
+  output: z.object({
+    projectKey: z.string(),
+    current: z.string(),
+    detached: z.boolean(),
+    branches: z.array(z.string()),
+  }),
+});
+
+export const gitBranchChangesRpc = defineRpc({
+  name: "git.branch.changes",
+  input: z.object({ projectKey: z.string().min(1), base: z.string().min(1).max(200) }),
+  output: z.object({
+    projectKey: z.string(),
+    base: z.string(),
+    mergeBase: z.string(),
+    files: z.array(gitChangeSchema),
+    filesTruncated: z.boolean(),
+  }),
+});
+
+export const gitBranchDiffRpc = defineRpc({
+  name: "git.branch.diff",
+  input: z.object({
+    projectKey: z.string().min(1),
+    base: z.string().min(1).max(200),
+    path: z.string().max(2000).optional(),
+  }),
+  output: z.object({
+    projectKey: z.string(),
+    base: z.string(),
+    mergeBase: z.string(),
+    path: z.string().nullable(),
+    diff: z.string(),
+    truncated: z.boolean(),
+  }),
+});
+
+export const gitFileRpc = defineRpc({
+  name: "git.file",
+  input: z.object({
+    projectKey: z.string().min(1),
+    path: z.string().min(1).max(2000),
+    ref: z.string().max(64).optional(),
+  }),
+  output: z.object({
+    projectKey: z.string(),
+    path: z.string(),
+    ref: z.string().nullable(),
+    name: z.string(),
+    size: z.number().int(),
+    truncated: z.boolean(),
+    binary: z.boolean(),
+    content: z.string(),
+  }),
+});
+
 export type GitProject = z.infer<typeof gitProjectSchema>;
 export type GitChange = z.infer<typeof gitChangeSchema>;
 export type GitStatus = z.infer<typeof gitStatusRpc.output>;

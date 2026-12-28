@@ -1,19 +1,24 @@
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { FlatList, Icon, Loading, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import { FlatList, Icon, Loading, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import {
+  gitBranchesRpc,
+  gitBranchChangesRpc,
+  gitBranchDiffRpc,
   gitCommitDiffRpc,
   gitCommitRpc,
   gitCommitsRpc,
   gitDiffRpc,
+  gitFileRpc,
   gitProjectsRpc,
   gitStatusRpc,
   type GitChange,
   type GitCommitSummary,
   type GitProject,
 } from "../shared/contracts";
+import { CodeLines } from "./code-view";
 import { formatRelativeTime } from "./format";
 import { getGithubCodePalette, type GithubCodePalette } from "./github-theme";
 import { useImmediatePress } from "./press";
@@ -24,11 +29,14 @@ type DiffSource = "staged" | "unstaged" | "untracked";
 type Selection =
   | { kind: "diff"; source: DiffSource; path: string | null; title: string }
   | { kind: "commit"; hash: string }
-  | { kind: "commit-diff"; hash: string; path: string | null };
+  | { kind: "commit-diff"; hash: string; path: string | null }
+  | { kind: "branch-diff"; base: string; path: string | null }
+  | { kind: "file"; path: string; ref: string | null; back: Selection };
 
 type GitRow =
-  | { kind: "section"; key: string; section: "staged" | "unstaged" | "untracked" | "commits"; title: string; count: number }
+  | { kind: "section"; key: string; section: "staged" | "unstaged" | "untracked" | "commits" | "branch"; title: string; count: number }
   | { kind: "change"; key: string; source: DiffSource; change: GitChange }
+  | { kind: "branch-change"; key: string; base: string; change: GitChange }
   | { kind: "commit"; key: string; commit: GitCommitSummary }
   | { kind: "hint"; key: string; text: string };
 
@@ -460,12 +468,14 @@ function PanelHeader({
   title,
   theme,
   onBack,
+  onViewFile,
   onClose,
 }: {
   icon?: string;
   title: string;
   theme: Theme;
   onBack?: () => void;
+  onViewFile?: () => void;
   onClose: () => void;
 }) {
   const base = theme.fontSize?.base ?? 14;
@@ -488,7 +498,8 @@ function PanelHeader({
       <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: base, fontWeight: "600", flexShrink: 1 }}>
         {title}
       </Text>
-      {onBack ? <BackCloseButton label="返回提交" theme={theme} onPress={onBack} style={actionStyle} /> : null}
+      {onViewFile ? <BackCloseButton label="查看完整文件" theme={theme} onPress={onViewFile} style={actionStyle} /> : null}
+      {onBack ? <BackCloseButton label="返回" theme={theme} onPress={onBack} style={actionStyle} /> : null}
       <BackCloseButton label="关闭" theme={theme} onPress={onClose} style={actionStyle} />
     </View>
   );
@@ -522,6 +533,7 @@ function WorkingDiffPanel({
   title,
   theme,
   layout,
+  onViewFile,
   onClose,
 }: {
   projectKey: string;
@@ -530,6 +542,7 @@ function WorkingDiffPanel({
   title: string;
   theme: Theme;
   layout: PluginScreenProps["layout"];
+  onViewFile?: () => void;
   onClose: () => void;
 }) {
   const diffRpc = useRpc(gitDiffRpc);
@@ -543,13 +556,14 @@ function WorkingDiffPanel({
       }),
     staleTime: 5000,
     gcTime: 15000,
+    retry: false,
   });
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
   const data = query.data;
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
-      <PanelHeader icon="FileText" title={title} theme={theme} onClose={onClose} />
+      <PanelHeader icon="FileText" title={title} theme={theme} onViewFile={onViewFile} onClose={onClose} />
       {query.isPending && !data ? (
         <Loading />
       ) : query.isError && !data ? (
@@ -595,6 +609,7 @@ function CommitDetailPanel({
     queryFn: () => commitRpc({ projectKey, hash }),
     staleTime: 30000,
     gcTime: 30000,
+    retry: false,
   });
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
@@ -665,6 +680,7 @@ function CommitDiffPanel({
   theme,
   layout,
   onBack,
+  onViewFile,
   onClose,
 }: {
   projectKey: string;
@@ -673,6 +689,7 @@ function CommitDiffPanel({
   theme: Theme;
   layout: PluginScreenProps["layout"];
   onBack?: () => void;
+  onViewFile?: () => void;
   onClose: () => void;
 }) {
   const diffRpc = useRpc(gitCommitDiffRpc);
@@ -681,6 +698,7 @@ function CommitDiffPanel({
     queryFn: () => diffRpc({ projectKey, hash, ...(path ? { path } : {}) }),
     staleTime: 5000,
     gcTime: 15000,
+    retry: false,
   });
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
@@ -688,7 +706,7 @@ function CommitDiffPanel({
   const title = (path ?? "完整 diff") + " · " + hash.slice(0, 7);
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
-      <PanelHeader icon="FileText" title={title} theme={theme} onBack={onBack} onClose={onClose} />
+      <PanelHeader icon="FileText" title={title} theme={theme} onBack={onBack} onViewFile={onViewFile} onClose={onClose} />
       {query.isPending && !data ? (
         <Loading />
       ) : query.isError && !data ? (
@@ -711,6 +729,171 @@ function CommitDiffPanel({
   );
 }
 
+function BranchDiffPanel({
+  projectKey,
+  base,
+  path,
+  theme,
+  layout,
+  onViewFile,
+  onClose,
+}: {
+  projectKey: string;
+  base: string;
+  path: string | null;
+  theme: Theme;
+  layout: PluginScreenProps["layout"];
+  onViewFile?: () => void;
+  onClose: () => void;
+}) {
+  const diffRpc = useRpc(gitBranchDiffRpc);
+  const query = useQuery({
+    queryKey: ["session-hub", "git", "branchDiff", projectKey, base, path ?? ""],
+    queryFn: () => diffRpc({ projectKey, base, ...(path ? { path } : {}) }),
+    staleTime: 5000,
+    gcTime: 15000,
+    retry: false,
+  });
+  const baseSize = theme.fontSize?.base ?? 14;
+  const small = theme.fontSize?.sm ?? 12;
+  const data = query.data;
+  const title = (path ?? "全部分支更改") + " · " + base + "...HEAD";
+  return (
+    <View style={{ flex: 1, minHeight: 0 }}>
+      <PanelHeader icon="GitBranch" title={title} theme={theme} onViewFile={onViewFile} onClose={onClose} />
+      {query.isPending && !data ? (
+        <Loading />
+      ) : query.isError && !data ? (
+        <View style={{ padding: 16 }}>
+          <Text style={{ color: theme.colors.statusDanger, fontSize: baseSize }}>
+            {query.error instanceof Error ? query.error.message : "读取分支 diff 失败"}
+          </Text>
+        </View>
+      ) : (
+        <View style={{ flex: 1, minHeight: 0 }}>
+          {data?.truncated ? (
+            <Text style={{ color: theme.colors.statusWarning, fontSize: small, paddingHorizontal: 12, paddingTop: 8 }}>
+              该 diff 较大，仅显示前 200 KB
+            </Text>
+          ) : null}
+          <DiffLines diff={data?.diff ?? ""} theme={theme} layout={layout} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+function formatBytes(size: number): string {
+  if (size < 1024) return size + " B";
+  if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
+  return (size / (1024 * 1024)).toFixed(2) + " MB";
+}
+
+function GitFilePanel({
+  projectKey,
+  path,
+  refName,
+  theme,
+  layout,
+  onBack,
+  onClose,
+}: {
+  projectKey: string;
+  path: string;
+  refName: string | null;
+  theme: Theme;
+  layout: PluginScreenProps["layout"];
+  onBack: () => void;
+  onClose: () => void;
+}) {
+  const fileRpc = useRpc(gitFileRpc);
+  const query = useQuery({
+    queryKey: ["session-hub", "git", "file", projectKey, path, refName ?? ""],
+    queryFn: () => fileRpc({ projectKey, path, ...(refName ? { ref: refName } : {}) }),
+    staleTime: 5000,
+    gcTime: 15000,
+    retry: false,
+  });
+  const base = theme.fontSize?.base ?? 14;
+  const small = theme.fontSize?.sm ?? 12;
+  const data = query.data;
+  const title = refName ? path + " @ " + refName.slice(0, 7) : path + "（工作区）";
+  return (
+    <View style={{ flex: 1, minHeight: 0 }}>
+      <PanelHeader icon="FileText" title={title} theme={theme} onBack={onBack} onClose={onClose} />
+      <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: small, paddingHorizontal: 12, paddingTop: 6 }}>
+        {(refName ? "版本：" + refName.slice(0, 12) : "工作区文件") + (data ? " · " + formatBytes(data.size) : "")}
+        {data?.truncated ? " · 仅显示前 64 KB" : ""}
+      </Text>
+      {query.isPending && !data ? (
+        <Loading />
+      ) : query.isError && !data ? (
+        <View style={{ padding: 16 }}>
+          <Text style={{ color: theme.colors.statusDanger, fontSize: base }}>
+            {query.error instanceof Error ? query.error.message : "读取文件失败"}
+          </Text>
+        </View>
+      ) : data?.binary ? (
+        <View style={{ padding: 16 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: base }}>
+            {"二进制文件，无法查看（" + formatBytes(data.size) + "）"}
+          </Text>
+        </View>
+      ) : (
+        <View style={{ flex: 1, minHeight: 0 }}>
+          <CodeLines content={data?.content ?? ""} theme={theme} layout={layout} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+function BranchOption({
+  name,
+  active,
+  theme,
+  onSelect,
+}: {
+  name: string;
+  active: boolean;
+  theme: Theme;
+  onSelect: (name: string) => void;
+}) {
+  const small = theme.fontSize?.sm ?? 12;
+  const fire = useImmediatePress(() => onSelect(name));
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={"选择基线分支 " + name}
+      accessibilityState={{ selected: active }}
+      onPressIn={fire}
+      onPress={fire}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        minHeight: 34,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: active ? theme.colors.accent : theme.colors.border,
+        backgroundColor: active ? theme.colors.accent : theme.colors.surface1,
+      }}
+    >
+      <Icon name="GitBranch" size={13} color={active ? theme.colors.accentForeground : theme.colors.foregroundMuted} />
+      <Text
+        pointerEvents="none"
+        numberOfLines={1}
+        style={{ flex: 1, color: active ? theme.colors.accentForeground : theme.colors.foreground, fontSize: small, fontWeight: active ? "600" : "500" }}
+      >
+        {name}
+      </Text>
+      {active ? <Icon name="Check" size={13} color={theme.colors.accentForeground} /> : null}
+    </Pressable>
+  );
+}
+
 function InfoCard({ title, lines, theme }: { title: string; lines: string[]; theme: Theme }) {
   const base = theme.fontSize?.base ?? 14;
   return (
@@ -725,18 +908,23 @@ export function GitScreen({ theme, layout }: PluginScreenProps) {
   const projectsRpc = useRpc(gitProjectsRpc);
   const statusRpc = useRpc(gitStatusRpc);
   const commitsRpc = useRpc(gitCommitsRpc);
+  const branchesRpc = useRpc(gitBranchesRpc);
+  const branchChangesRpc = useRpc(gitBranchChangesRpc);
   const toast = useToast();
   const toastRef = useRef(toast);
   toastRef.current = toast;
   const queryClient = useQueryClient();
   const [projectKey, setProjectKey] = useState("");
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [baseBranch, setBaseBranch] = useState("");
+  const [basePickerOpen, setBasePickerOpen] = useState(false);
 
   const projectsQuery = useQuery({
     queryKey: ["session-hub", "git", "projects"],
     queryFn: () => projectsRpc({}),
     staleTime: 30000,
     gcTime: 60000,
+    retry: false,
   });
   const projects: GitProject[] = projectsQuery.data?.projects ?? [];
 
@@ -747,6 +935,8 @@ export function GitScreen({ theme, layout }: PluginScreenProps) {
 
   useEffect(() => {
     setSelection(null);
+    setBaseBranch("");
+    setBasePickerOpen(false);
   }, [projectKey]);
 
   const statusQuery = useQuery({
@@ -755,6 +945,7 @@ export function GitScreen({ theme, layout }: PluginScreenProps) {
     enabled: projectKey.length > 0,
     staleTime: 5000,
     gcTime: 30000,
+    retry: false,
   });
   const commitsQuery = useQuery({
     queryKey: ["session-hub", "git", "commits", projectKey],
@@ -762,13 +953,55 @@ export function GitScreen({ theme, layout }: PluginScreenProps) {
     enabled: projectKey.length > 0,
     staleTime: 15000,
     gcTime: 30000,
+    retry: false,
   });
+  const branchesQuery = useQuery({
+    queryKey: ["session-hub", "git", "branches", projectKey],
+    queryFn: () => branchesRpc({ projectKey }),
+    enabled: projectKey.length > 0,
+    staleTime: 30000,
+    gcTime: 60000,
+    retry: false,
+  });
+  const branches = branchesQuery.data?.branches ?? [];
+  const currentBranch = branchesQuery.data?.current ?? statusQuery.data?.branch ?? "";
+  const branchOptions = branches.filter((name) => name !== currentBranch);
+
+  useEffect(() => {
+    if (!projectKey || branches.length === 0) {
+      setBaseBranch("");
+      return;
+    }
+    setBaseBranch((current) => {
+      if (current && current !== currentBranch && branches.includes(current)) return current;
+      const candidates = [statusQuery.data?.upstream, "main", "master", "origin/main", "origin/master", "develop", "dev"].filter(
+        (item): item is string => typeof item === "string" && item.length > 0,
+      );
+      for (const candidate of candidates) {
+        if (candidate !== currentBranch && branches.includes(candidate)) return candidate;
+      }
+      return branches.find((name) => name !== currentBranch) ?? "";
+    });
+  }, [branchesQuery.data, currentBranch, projectKey, statusQuery.data?.upstream]);
+
+  const branchChangesQuery = useQuery({
+    queryKey: ["session-hub", "git", "branchChanges", projectKey, baseBranch],
+    queryFn: () => branchChangesRpc({ projectKey, base: baseBranch }),
+    enabled: projectKey.length > 0 && baseBranch.length > 0,
+    staleTime: 10000,
+    gcTime: 30000,
+    retry: false,
+  });
+
+  const fireOpenBase = useImmediatePress(() => setBasePickerOpen(true));
 
   const selectProject = useCallback(
     (key: string) => {
       const project = projects.find((item) => item.key === key);
       setProjectKey(key);
       setSelection(null);
+      setBaseBranch("");
+      setBasePickerOpen(false);
       if (project) toastRef.current.show("已切换项目：" + project.name, { durationMs: 1500 });
     },
     [projects],
@@ -784,6 +1017,27 @@ export function GitScreen({ theme, layout }: PluginScreenProps) {
 
   const rows = useMemo(() => {
     const list: GitRow[] = [];
+    if (baseBranch) {
+      const branchData = branchChangesQuery.data;
+      const files = branchData?.files ?? [];
+      list.push({ kind: "section", key: "sec:branch", section: "branch", title: "分支更改 · " + baseBranch, count: files.length });
+      if (!branchData) {
+        list.push({
+          kind: "hint",
+          key: "hint:branch-loading",
+          text: branchChangesQuery.isError
+            ? branchChangesQuery.error instanceof Error
+              ? branchChangesQuery.error.message
+              : "读取分支更改失败"
+            : "正在读取分支更改…",
+        });
+      } else if (files.length === 0) {
+        list.push({ kind: "hint", key: "hint:branch-empty", text: "相对 " + baseBranch + " 没有更改" });
+      } else {
+        for (const change of files) list.push({ kind: "branch-change", key: "branch:" + change.path, base: baseBranch, change });
+        if (branchData.filesTruncated) list.push({ kind: "hint", key: "hint:branch-truncated", text: "文件过多，仅显示前 500 个" });
+      }
+    }
     const status = statusQuery.data;
     if (status) {
       list.push({ kind: "section", key: "sec:staged", section: "staged", title: "暂存更改", count: status.staged.length });
@@ -803,15 +1057,17 @@ export function GitScreen({ theme, layout }: PluginScreenProps) {
     if (commitsQuery.data && commits.length === 0) list.push({ kind: "hint", key: "hint:commits", text: "暂无提交记录" });
     for (const commit of commits) list.push({ kind: "commit", key: "commit:" + commit.hash, commit });
     return list;
-  }, [statusQuery.data, commitsQuery.data]);
+  }, [branchChangesQuery.data, branchChangesQuery.error, branchChangesQuery.isError, baseBranch, statusQuery.data, commitsQuery.data]);
 
   const selectSection = useCallback(
-    (section: "staged" | "unstaged" | "untracked" | "commits") => {
+    (section: "staged" | "unstaged" | "untracked" | "commits" | "branch") => {
       if (section === "staged") setSelection({ kind: "diff", source: "staged", path: null, title: "暂存更改（全部）" });
       else if (section === "unstaged") setSelection({ kind: "diff", source: "unstaged", path: null, title: "未提交更改（全部）" });
-      else if (section === "untracked") toastRef.current.show("未跟踪文件请逐个点击查看 diff", { durationMs: 1500 });
+      else if (section === "branch") {
+        if (baseBranch) setSelection({ kind: "branch-diff", base: baseBranch, path: null });
+      } else if (section === "untracked") toastRef.current.show("未跟踪文件请逐个点击查看 diff", { durationMs: 1500 });
     },
-    [],
+    [baseBranch],
   );
 
   const selectChange = useCallback((source: DiffSource, change: GitChange) => {
@@ -830,8 +1086,11 @@ export function GitScreen({ theme, layout }: PluginScreenProps) {
 
   function renderRow(row: GitRow) {
     if (row.kind === "section") {
-      const clickable = (row.section === "staged" || row.section === "unstaged") && row.count > 0;
-      const active = selection?.kind === "diff" && selection.path === null && selection.source === row.section;
+      const clickable = (row.section === "staged" || row.section === "unstaged" || row.section === "branch") && row.count > 0;
+      const active =
+        row.section === "branch"
+          ? selection?.kind === "branch-diff" && selection.path === null && selection.base === baseBranch
+          : selection?.kind === "diff" && selection.path === null && selection.source === row.section;
       return (
         <SectionRow
           title={row.title}
@@ -853,6 +1112,17 @@ export function GitScreen({ theme, layout }: PluginScreenProps) {
     if (row.kind === "change") {
       const active = selection?.kind === "diff" && selection.source === row.source && selection.path === row.change.path;
       return <ChangeRow change={row.change} active={active} theme={theme} onPress={() => selectChange(row.source, row.change)} />;
+    }
+    if (row.kind === "branch-change") {
+      const active = selection?.kind === "branch-diff" && selection.base === row.base && selection.path === row.change.path;
+      return (
+        <ChangeRow
+          change={row.change}
+          active={active}
+          theme={theme}
+          onPress={() => setSelection({ kind: "branch-diff", base: row.base, path: row.change.path })}
+        />
+      );
     }
     const active =
       (selection?.kind === "commit" || selection?.kind === "commit-diff") && selection.hash === row.commit.hash;
@@ -923,8 +1193,32 @@ export function GitScreen({ theme, layout }: PluginScreenProps) {
             backgroundColor: theme.colors.surface0,
           }}
         >
-          <View style={{ paddingHorizontal: 10, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>变更与提交（点击查看 diff）</Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>变更与提交</Text>
+            <View style={{ flex: 1 }} />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="选择分支对比基线"
+              disabled={branchOptions.length === 0}
+              onPressIn={fireOpenBase}
+              onPress={fireOpenBase}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                minHeight: 26,
+                paddingHorizontal: 8,
+                paddingVertical: 3,
+                borderRadius: 6,
+                backgroundColor: theme.colors.surface2,
+                opacity: branchOptions.length === 0 ? 0.55 : 1,
+              }}
+            >
+              <Icon name="GitBranch" size={12} color={theme.colors.foregroundMuted} />
+              <Text pointerEvents="none" numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: small }}>
+                {baseBranch ? "对比 " + baseBranch : "选择基线"}
+              </Text>
+            </Pressable>
           </View>
           {!projectKey ? (
             <View style={{ padding: 16 }}>
@@ -972,6 +1266,11 @@ export function GitScreen({ theme, layout }: PluginScreenProps) {
                 title={selection.title}
                 theme={theme}
                 layout={layout}
+                onViewFile={
+                  selection.path
+                    ? () => setSelection({ kind: "file", path: selection.path!, ref: null, back: selection })
+                    : undefined
+                }
                 onClose={() => setSelection(null)}
               />
             ) : selection.kind === "commit" ? (
@@ -984,15 +1283,44 @@ export function GitScreen({ theme, layout }: PluginScreenProps) {
                 onOpenFullDiff={(hash) => setSelection({ kind: "commit-diff", hash, path: null })}
                 onOpenFile={(hash, change) => setSelection({ kind: "commit-diff", hash, path: change.path })}
               />
-            ) : (
+            ) : selection.kind === "commit-diff" ? (
               <CommitDiffPanel
                 projectKey={projectKey}
                 hash={selection.hash}
                 path={selection.path}
                 theme={theme}
                 layout={layout}
+                onViewFile={
+                  selection.path
+                    ? () => setSelection({ kind: "file", path: selection.path!, ref: selection.hash, back: selection })
+                    : undefined
+                }
                 onClose={() => setSelection(null)}
                 onBack={() => setSelection({ kind: "commit", hash: selection.hash })}
+              />
+            ) : selection.kind === "branch-diff" ? (
+              <BranchDiffPanel
+                projectKey={projectKey}
+                base={selection.base}
+                path={selection.path}
+                theme={theme}
+                layout={layout}
+                onViewFile={
+                  selection.path
+                    ? () => setSelection({ kind: "file", path: selection.path!, ref: "HEAD", back: selection })
+                    : undefined
+                }
+                onClose={() => setSelection(null)}
+              />
+            ) : (
+              <GitFilePanel
+                projectKey={projectKey}
+                path={selection.path}
+                refName={selection.ref}
+                theme={theme}
+                layout={layout}
+                onBack={() => setSelection(selection.back)}
+                onClose={() => setSelection(null)}
               />
             )
           ) : (
@@ -1002,8 +1330,9 @@ export function GitScreen({ theme, layout }: PluginScreenProps) {
                 theme={theme}
                 lines={[
                   "· 左侧选择 Git 项目查看分支、暂存、更改与未跟踪文件",
-                  "· 点击变更文件可查看未提交 diff（暂存区 / 工作区 / 未跟踪）",
-                  "· 点击暂存更改或更改分组标题可查看该组的全部 diff",
+                  "· 点击左侧「选择基线」可与任意分支对比，查看该分支相对基线的变更文件和完整 diff",
+                  "· 点击变更文件或分组标题查看未提交 / 分支 diff（暂存区 / 工作区 / 未跟踪）",
+                  "· diff 面板右上角「查看完整文件」可查看工作区或对应提交/分支版本的完整文件（带行号）",
                   "· 点击最近提交查看提交信息与文件列表，再点击文件或「查看完整 diff」",
                   "· 只读查看，不会执行提交、暂存或修改文件",
                 ]}
@@ -1012,6 +1341,36 @@ export function GitScreen({ theme, layout }: PluginScreenProps) {
           )}
         </View>
       </View>
+      <Modal open={basePickerOpen} onOpenChange={(open) => { if (!open) setBasePickerOpen(false); }} title="选择分支对比基线">
+        <Modal.Content>
+          <View style={{ gap: 8 }}>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>
+              {"当前分支：" + (currentBranch || "HEAD") + "。选择后显示该基线到当前 HEAD 的更改（merge-base..HEAD）。"}
+            </Text>
+            <FlatList<string>
+              data={branchOptions}
+              keyExtractor={(name) => name}
+              style={{ maxHeight: 300 }}
+              ListEmptyComponent={
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>暂无其他分支可对比</Text>
+              }
+              renderItem={({ item }) => (
+                <BranchOption
+                  name={item}
+                  active={item === baseBranch}
+                  theme={theme}
+                  onSelect={(name) => {
+                    setBaseBranch(name);
+                    setBasePickerOpen(false);
+                    setSelection(null);
+                    toast.show("基线分支：" + name, { durationMs: 1500 });
+                  }}
+                />
+              )}
+            />
+          </View>
+        </Modal.Content>
+      </Modal>
     </View>
   );
 }

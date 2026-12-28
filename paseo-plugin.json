@@ -1,7 +1,7 @@
 {
   "id": "session-hub",
   "name": "Session Hub",
-  "description": "Search and bookmark sessions, fork sessions from context, manage quick prompt snippets, browse project files with content search, and inspect git status, commits and diffs.",
+  "description": "Search and bookmark sessions, fork sessions from context, manage quick prompt snippets, browse project files with content search, and inspect git branches, commits, diffs and full files.",
   "media": [
     "assets/screenshot-search.png"
   ],
@@ -11,7 +11,7 @@
   "translations": {
     "zh-CN": {
       "name": "会话搜索",
-      "description": "搜索/收藏会话，基于上下文 Fork，管理快捷文案，浏览项目文件与内容搜索，并查看 Git 状态、提交与 diff"
+      "description": "搜索/收藏会话，基于上下文 Fork，管理快捷文案，浏览项目文件与内容搜索，并查看 Git 分支对比、提交、diff 与完整文件"
     }
   }
 }

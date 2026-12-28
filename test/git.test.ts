@@ -5,13 +5,18 @@ import os from "node:os";
 import path from "node:path";
 import { FilesService, type ProjectListLike } from "../server/files";
 import {
+  getBranchChanges,
+  getBranchDiff,
   getCommit,
   getCommitDiff,
   getDiff,
+  getGitFile,
   getGitStatus,
   GitService,
+  listBranches,
   listCommits,
   validateHash,
+  validateRefName,
 } from "../server/git";
 
 function run(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
@@ -104,6 +109,60 @@ async function main(): Promise<void> {
     assert.equal(svcCommit.commit.shortHash, commits[0]!.shortHash);
     const svcDiff = await service.commitDiff(fakePaseo, "git-1", hash, "a.txt");
     assert.ok(svcDiff.diff.includes("+one"));
+
+    // Full file viewing: working tree, commit snapshot, truncation, binary and safety.
+    const workingFile = await getGitFile(repo, "a.txt");
+    assert.equal(workingFile.ref, null);
+    assert.equal(workingFile.binary, false);
+    assert.equal(workingFile.truncated, false);
+    assert.ok(workingFile.content.includes("two"));
+    const untrackedFile = await getGitFile(repo, "untracked.txt");
+    assert.ok(untrackedFile.content.includes("hello untracked"));
+    const commitVersion = await getGitFile(repo, "a.txt", hash);
+    assert.equal(commitVersion.ref, hash);
+    assert.equal(commitVersion.content, "one\n");
+    const bigFile = await getGitFile(repo, "big-untracked.txt");
+    assert.equal(bigFile.truncated, true);
+    assert.equal(bigFile.content.length, 65536);
+    await assert.rejects(() => getGitFile(repo, "../escape.txt"), /路径必须在项目目录内/);
+    await assert.rejects(() => getGitFile(repo, "missing-file.txt"), /文件不存在/);
+    await assert.rejects(() => getGitFile(repo, "a.txt", "--bad"), /无效的 commit hash/);
+    const svcFileView = await service.file(fakePaseo, "git-1", "a.txt");
+    assert.equal(svcFileView.projectKey, "git-1");
+    assert.ok(svcFileView.content.includes("two"));
+
+    // Branch diff: feature branch compared with the original branch via merge-base.
+    const originalBranch = (await getGitStatus(repo)).branch;
+    run(repo, ["checkout", "-qb", "feature"], env);
+    fs.writeFileSync(path.join(repo, "a.txt"), "one\ntwo\nthree\n");
+    fs.writeFileSync(path.join(repo, "feature.txt"), "feature work\n");
+    run(repo, ["add", "a.txt", "feature.txt"], env);
+    run(repo, ["commit", "-qm", "feature commit"], env);
+    const featureStatus = await getGitStatus(repo);
+    assert.equal(featureStatus.branch, "feature");
+    const branchInfo = await listBranches(repo);
+    assert.equal(branchInfo.current, "feature");
+    assert.ok(branchInfo.branches.includes("feature"));
+    assert.ok(branchInfo.branches.includes(originalBranch));
+    const branchChanges = await getBranchChanges(repo, originalBranch);
+    assert.ok(branchChanges.files.some((f) => f.path === "feature.txt" && f.code === "A"));
+    assert.ok(branchChanges.files.some((f) => f.path === "a.txt" && f.code === "M"));
+    const branchDiff = await getBranchDiff(repo, originalBranch);
+    assert.ok(branchDiff.diff.includes("+feature work"));
+    const branchFileDiff = await getBranchDiff(repo, originalBranch, "feature.txt");
+    assert.ok(branchFileDiff.diff.includes("+feature work"));
+    assert.equal(branchFileDiff.diff.includes("a.txt"), false);
+    assert.equal(validateRefName("origin/main"), "origin/main");
+    assert.throws(() => validateRefName("-x"), /无效的分支名/);
+    await assert.rejects(() => getBranchChanges(repo, "../bad"), /无效的分支名/);
+    await assert.rejects(() => getBranchChanges(repo, "no-such-branch"), /基线分支不存在/);
+    await assert.rejects(() => getBranchDiff(repo, originalBranch, "../escape.txt"), /路径必须在项目目录内/);
+    const svcBranches = await service.branches(fakePaseo, "git-1");
+    assert.ok(svcBranches.branches.includes("feature"));
+    const svcBranchChanges = await service.branchChanges(fakePaseo, "git-1", originalBranch);
+    assert.ok(svcBranchChanges.files.some((f) => f.path === "feature.txt"));
+    const svcBranchDiff = await service.branchDiff(fakePaseo, "git-1", originalBranch, "feature.txt");
+    assert.ok(svcBranchDiff.diff.includes("+feature work"));
 
     // Nested project directory inside a repo: paths stay repo-relative but scoped to the project.
     const outer = path.join(dir, "outer");

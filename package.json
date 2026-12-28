@@ -1,7 +1,7 @@
 {
   "name": "paseo-session-hub",
-  "version": "1.6.0",
-  "description": "Paseo plugin: session search and bookmarks, quick prompt snippets, context forks, a read-only file browser with content search, and a read-only git status and diff viewer",
+  "version": "1.7.0",
+  "description": "Paseo plugin: session search and bookmarks, quick prompt snippets, context forks, a read-only file browser with content search, and a read-only git viewer with branch/commit/working diffs and full file view",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",

@@ -1,7 +1,7 @@
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { FlatList, Icon, Loading, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View, type TextStyle, type ViewStyle } from "react-native";
 import {
   filesExtensionsRpc,
@@ -13,7 +13,8 @@ import {
   type FilesSearchFile,
   type FilesTreeEntry,
 } from "../shared/contracts";
-import { getGithubCodePalette, type GithubCodePalette } from "./github-theme";
+import { CodeLines } from "./code-view";
+import { getGithubCodePalette } from "./github-theme";
 import { useImmediatePress } from "./press";
 
 type Theme = PluginScreenProps["theme"];
@@ -284,108 +285,6 @@ function SearchResultCard({
   );
 }
 
-const MAX_PREVIEW_LINES = 10000;
-
-const FileLineRow = memo(function FileLineRow({
-  line,
-  lineNumber,
-  codeSize,
-  lineHeight,
-  mono,
-  palette,
-}: {
-  line: string;
-  lineNumber: number;
-  codeSize: number;
-  lineHeight: number;
-  mono: string;
-  palette: GithubCodePalette;
-}) {
-  return (
-    <View style={{ flexDirection: "row", alignItems: "stretch" }}>
-      <View style={{ width: 54, backgroundColor: palette.gutterBg, alignItems: "flex-end", paddingRight: 12 }}>
-        <Text style={{ color: palette.lineNumber, fontSize: codeSize, lineHeight, fontFamily: mono }}>{lineNumber}</Text>
-      </View>
-      <Text
-        selectable
-        style={{
-          flex: 1,
-          paddingLeft: 12,
-          paddingRight: 12,
-          color: palette.text,
-          fontSize: codeSize,
-          lineHeight,
-          fontFamily: mono,
-        }}
-      >
-        {line.length > 0 ? line : " "}
-      </Text>
-    </View>
-  );
-});
-
-function FileLines({ content, theme, layout }: { content: string; theme: Theme; layout: PluginScreenProps["layout"] }) {
-  const codeSize = theme.fontSize?.code ?? 13;
-  const lineHeight = codeSize * 1.6;
-  const mono = layout.platform === "ios" ? "Menlo" : "monospace";
-  const palette = getGithubCodePalette(theme);
-  const { lines, clipped } = useMemo(() => {
-    const all = content.length > 0 ? content.split("\n") : [];
-    if (all.length > MAX_PREVIEW_LINES) return { lines: all.slice(0, MAX_PREVIEW_LINES), clipped: true };
-    return { lines: all, clipped: false };
-  }, [content]);
-  if (content.length === 0) {
-    return (
-      <View style={{ padding: 16 }}>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.base ?? 14 }}>空文件</Text>
-      </View>
-    );
-  }
-  return (
-    <View
-      style={{
-        flex: 1,
-        minHeight: 0,
-        marginHorizontal: 12,
-        marginTop: 8,
-        marginBottom: 12,
-        borderWidth: 1,
-        borderColor: palette.border,
-        borderRadius: 8,
-        backgroundColor: palette.bg,
-        overflow: "hidden",
-      }}
-    >
-      <FlatList<string>
-        data={lines}
-        keyExtractor={(_, index) => String(index)}
-        initialNumToRender={60}
-        maxToRenderPerBatch={60}
-        windowSize={5}
-        style={{ flex: 1 }}
-        contentContainerStyle={{ paddingVertical: 8 }}
-        ListFooterComponent={
-          clipped ? (
-            <Text style={{ color: theme.colors.statusWarning, fontSize: 12, paddingHorizontal: 12, paddingTop: 6 }}>
-              文件行数较多，仅显示前 {MAX_PREVIEW_LINES} 行
-            </Text>
-          ) : null
-        }
-        renderItem={({ item, index }) => (
-          <FileLineRow
-            line={item}
-            lineNumber={index + 1}
-            codeSize={codeSize}
-            lineHeight={lineHeight}
-            mono={mono}
-            palette={palette}
-          />
-        )}
-      />
-    </View>
-  );
-}
-
 function FileViewer({
   file,
   projectName,
@@ -454,7 +353,7 @@ function FileViewer({
               文件较大，仅显示前 64 KB
             </Text>
           ) : null}
-          <FileLines content={data?.content ?? ""} theme={theme} layout={layout} />
+          <CodeLines content={data?.content ?? ""} theme={theme} layout={layout} />
         </View>
       )}
     </View>
