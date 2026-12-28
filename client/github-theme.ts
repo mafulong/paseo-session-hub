@@ -90,7 +90,15 @@ const GITHUB_DARK: GithubCodePalette = {
   delText: "#ffa198",
 };
 
-/** GitHub-style code palette adapted to the current Paseo light or dark surface. */
+const paletteCache = new Map<string, GithubCodePalette>();
+
+/** GitHub-style code palette adapted to the current Paseo light or dark surface (cached by surface colors). */
 export function getGithubCodePalette(theme: Theme): GithubCodePalette {
-  return isDarkTheme(theme) ? GITHUB_DARK : GITHUB_LIGHT;
+  const key = theme.colors.surface0 + "|" + theme.colors.foreground;
+  const cached = paletteCache.get(key);
+  if (cached) return cached;
+  const palette = isDarkTheme(theme) ? GITHUB_DARK : GITHUB_LIGHT;
+  if (paletteCache.size >= 8) paletteCache.clear();
+  paletteCache.set(key, palette);
+  return palette;
 }

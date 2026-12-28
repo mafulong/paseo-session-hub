@@ -1,7 +1,7 @@
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { FlatList, Icon, Loading, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import {
   gitCommitDiffRpc,
@@ -15,7 +15,7 @@ import {
   type GitProject,
 } from "../shared/contracts";
 import { formatRelativeTime } from "./format";
-import { getGithubCodePalette } from "./github-theme";
+import { getGithubCodePalette, type GithubCodePalette } from "./github-theme";
 import { useImmediatePress } from "./press";
 
 type Theme = PluginScreenProps["theme"];
@@ -348,19 +348,20 @@ function parseDiffLines(diff: string): { rows: DiffRow[]; clipped: boolean } {
   return { rows, clipped };
 }
 
-function DiffRowView({
+const DiffRowView = memo(function DiffRowView({
   row,
   theme,
   layout,
+  palette,
 }: {
   row: DiffRow;
   theme: Theme;
   layout: PluginScreenProps["layout"];
+  palette: GithubCodePalette;
 }) {
   const codeSize = theme.fontSize?.code ?? 12;
   const lineHeight = codeSize * 1.55;
   const mono = layout.platform === "ios" ? "Menlo" : "monospace";
-  const palette = getGithubCodePalette(theme);
   if (row.kind === "hunk") {
     return (
       <View style={{ backgroundColor: palette.hunkBg, paddingHorizontal: 10, paddingVertical: 3 }}>
@@ -404,7 +405,7 @@ function DiffRowView({
       </Text>
     </View>
   );
-}
+});
 
 function DiffLines({ diff, theme, layout }: { diff: string; theme: Theme; layout: PluginScreenProps["layout"] }) {
   const palette = getGithubCodePalette(theme);
@@ -448,7 +449,7 @@ function DiffLines({ diff, theme, layout }: { diff: string; theme: Theme; layout
             </Text>
           ) : null
         }
-        renderItem={({ item }) => <DiffRowView row={item} theme={theme} layout={layout} />}
+        renderItem={({ item }) => <DiffRowView row={item} theme={theme} layout={layout} palette={palette} />}
       />
     </View>
   );

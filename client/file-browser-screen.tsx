@@ -1,7 +1,7 @@
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { FlatList, Icon, Loading, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View, type TextStyle, type ViewStyle } from "react-native";
 import {
   filesExtensionsRpc,
@@ -13,7 +13,7 @@ import {
   type FilesSearchFile,
   type FilesTreeEntry,
 } from "../shared/contracts";
-import { getGithubCodePalette } from "./github-theme";
+import { getGithubCodePalette, type GithubCodePalette } from "./github-theme";
 import { useImmediatePress } from "./press";
 
 type Theme = PluginScreenProps["theme"];
@@ -286,6 +286,44 @@ function SearchResultCard({
 
 const MAX_PREVIEW_LINES = 10000;
 
+const FileLineRow = memo(function FileLineRow({
+  line,
+  lineNumber,
+  codeSize,
+  lineHeight,
+  mono,
+  palette,
+}: {
+  line: string;
+  lineNumber: number;
+  codeSize: number;
+  lineHeight: number;
+  mono: string;
+  palette: GithubCodePalette;
+}) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "stretch" }}>
+      <View style={{ width: 54, backgroundColor: palette.gutterBg, alignItems: "flex-end", paddingRight: 12 }}>
+        <Text style={{ color: palette.lineNumber, fontSize: codeSize, lineHeight, fontFamily: mono }}>{lineNumber}</Text>
+      </View>
+      <Text
+        selectable
+        style={{
+          flex: 1,
+          paddingLeft: 12,
+          paddingRight: 12,
+          color: palette.text,
+          fontSize: codeSize,
+          lineHeight,
+          fontFamily: mono,
+        }}
+      >
+        {line.length > 0 ? line : " "}
+      </Text>
+    </View>
+  );
+});
+
 function FileLines({ content, theme, layout }: { content: string; theme: Theme; layout: PluginScreenProps["layout"] }) {
   const codeSize = theme.fontSize?.code ?? 13;
   const lineHeight = codeSize * 1.6;
@@ -334,27 +372,14 @@ function FileLines({ content, theme, layout }: { content: string; theme: Theme; 
           ) : null
         }
         renderItem={({ item, index }) => (
-          <View style={{ flexDirection: "row", alignItems: "stretch" }}>
-            <View style={{ width: 54, backgroundColor: palette.gutterBg, alignItems: "flex-end", paddingRight: 12 }}>
-              <Text style={{ color: palette.lineNumber, fontSize: codeSize, lineHeight, fontFamily: mono }}>
-                {index + 1}
-              </Text>
-            </View>
-            <Text
-              selectable
-              style={{
-                flex: 1,
-                paddingLeft: 12,
-                paddingRight: 12,
-                color: palette.text,
-                fontSize: codeSize,
-                lineHeight,
-                fontFamily: mono,
-              }}
-            >
-              {item.length > 0 ? item : " "}
-            </Text>
-          </View>
+          <FileLineRow
+            line={item}
+            lineNumber={index + 1}
+            codeSize={codeSize}
+            lineHeight={lineHeight}
+            mono={mono}
+            palette={palette}
+          />
         )}
       />
     </View>
