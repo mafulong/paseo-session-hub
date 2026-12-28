@@ -282,12 +282,12 @@ function SessionCard({
           <View style={badgeStyle}>
             <Text style={badgeTextStyle}>{item.messageCount + " 条消息"}</Text>
           </View>
+          <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: small, flexShrink: 1 }}>
+            {pieces.join(" · ")}
+          </Text>
         </View>
         <Text numberOfLines={2} style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16, fontWeight: "600" }}>
           {item.title}
-        </Text>
-        <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: small }}>
-          {pieces.join(" · ")}
         </Text>
         {item.note ? (
           <Text numberOfLines={3} style={{ color: theme.colors.foreground, fontSize: base, lineHeight: base * 1.45 }}>
@@ -299,7 +299,6 @@ function SessionCard({
             {item.lastReplyPreview}
           </Text>
         ) : null}
-        <Text style={{ color: theme.colors.accent, fontSize: small, fontWeight: "600" }}>打开会话 →</Text>
       </Pressable>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <ActionButton label="打开会话" icon="ArrowUpRight" primary onPress={onOpen} theme={theme} />
